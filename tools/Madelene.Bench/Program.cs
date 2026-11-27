@@ -10,6 +10,12 @@ using Madelene.Search;
 // Madelene benchmark: builds an index from synthetic CLIP-like data (or real .npy embeddings),
 // then measures recall@k against exact search and latency for several filter shapes.
 
+if (args.Length > 0 && args[0] == "real")
+{
+    RealDataBench.Run(RealOptions.Parse(args));
+    return;
+}
+
 var options = BenchOptions.Parse(args);
 Console.WriteLine($"Madelene bench: {options}");
 var dir = options.Directory ?? Path.Combine(Path.GetTempPath(), "madelene-bench", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));

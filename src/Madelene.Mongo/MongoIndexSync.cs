@@ -27,6 +27,16 @@ public sealed record MongoSyncOptions
     public bool AutoResync { get; init; } = true;
 
     public Action<string>? Log { get; init; }
+
+    /// <summary>
+    /// Called on the sync thread right after a change has been applied to the index (it is searchable from
+    /// then on). Setting it also keeps the change event's <c>clusterTime</c> and <c>wallTime</c>, so callers can
+    /// measure commit-to-visible latency. Keep it cheap: it runs on the writer path.
+    /// </summary>
+    public Action<ChangeStreamDocument<BsonDocument>>? OnChangeApplied { get; init; }
+
+    /// <summary>Called after each checkpoint flush with the stored checkpoint (changes before it are durable).</summary>
+    public Action<string>? OnCheckpoint { get; init; }
 }
 
 /// <summary>
@@ -173,6 +183,12 @@ public sealed class MongoIndexSync
 
         // Sub-field projections drop fullDocument._id (only the top-level _id, the resume token, is implicit).
         var projected = new BsonDocument { { "operationType", 1 }, { "documentKey", 1 }, { "fullDocument._id", 1 } };
+        if (_options.OnChangeApplied != null)
+        {
+            projected["clusterTime"] = 1;
+            projected["wallTime"] = 1;
+        }
+
         foreach (var path in ProjectionPaths())
             projected["fullDocument." + path] = 1;
         var pipeline = PipelineDefinition<ChangeStreamDocument<BsonDocument>, ChangeStreamDocument<BsonDocument>>.Create(
@@ -202,6 +218,7 @@ public sealed class MongoIndexSync
             foreach (var change in cursor.Current)
             {
                 Apply(change);
+                _options.OnChangeApplied?.Invoke(change);
                 token = change.ResumeToken;
                 sinceCheckpoint++;
                 ChangesApplied++;
@@ -213,6 +230,7 @@ public sealed class MongoIndexSync
             if (token != null && (sinceCheckpoint >= _options.CheckpointEveryChanges || DateTime.UtcNow - lastCheckpoint >= _options.CheckpointInterval))
             {
                 Index.Flush(ResumeTokenPrefix + token.ToJson());
+                _options.OnCheckpoint?.Invoke(ResumeTokenPrefix + token.ToJson());
                 sinceCheckpoint = 0;
                 lastCheckpoint = DateTime.UtcNow;
             }
