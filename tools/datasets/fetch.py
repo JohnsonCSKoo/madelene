@@ -253,7 +253,7 @@ def cmd_queries(a):
     good = [i for i, t in enumerate(texts) if t and len(WORD.findall(t.lower())) >= 3]
     pick = np.sort(rng.choice(good, size=a.n, replace=False))
     remote = Remote(HF.format(repo=a.repo, path=name + ".npz"))
-    off, shape, dtype = npz_member(remote, "l14_txt.npy")
+    off, shape, dtype = npz_member(remote, a.member + ".npy")
     row = shape[1] * dtype.itemsize
     q = np.empty((a.n, shape[1]), dtype=np.float32)
 
@@ -264,7 +264,7 @@ def cmd_queries(a):
     with cf.ThreadPoolExecutor(16) as ex:
         list(ex.map(get, range(a.n)))
     q.tofile(os.path.join(a.out, "queries.vec"))
-    json.dump({"rows": a.n, "dims": int(shape[1]), "dtype": "f32", "source_shard": name, "seed": a.seed},
+    json.dump({"rows": a.n, "dims": int(shape[1]), "dtype": "f32", "source_shard": name, "seed": a.seed, "member": a.member},
               open(os.path.join(a.out, "queries.json"), "w"))
     log(f"wrote {a.n} queries x {shape[1]} and a {len(vocab)}-word vocabulary")
 
@@ -356,6 +356,7 @@ def main():
     q = sub.add_parser("queries"); q.add_argument("--repo", required=True); q.add_argument("--out", required=True)
     q.add_argument("--shard-index", type=int, default=-1); q.add_argument("--n", type=int, default=1000)
     q.add_argument("--vocab", type=int, default=500); q.add_argument("--seed", type=int, default=7)
+    q.add_argument("--member", default="l14_txt", help="l14_txt (text queries) or l14_img (image queries)")
     d = sub.add_parser("datacomp"); d.add_argument("--repo", required=True); d.add_argument("--out", required=True)
     d.add_argument("--vocab", required=True); d.add_argument("--start", type=int, default=0); d.add_argument("--count", type=int, required=True)
     d.add_argument("--workers", type=int, default=3); d.add_argument("--conns", type=int, default=6)

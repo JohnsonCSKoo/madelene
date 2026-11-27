@@ -86,6 +86,7 @@ internal static class RealDataBench
                 SealRows = o.SealRows,
                 IvfMinRows = o.IvfMinRows,
                 Bucket = TimeSpan.FromDays(o.BucketDays),
+                ReleaseMemoryAfterCompaction = !o.NoReleaseMemory,
             },
         };
 
@@ -100,6 +101,26 @@ internal static class RealDataBench
             truth = JsonSerializer.Deserialize<Truth>(File.ReadAllText(truthPath))!;
             rows = truth.Rows;
             Log($"reusing index: {index.GetStatistics()}");
+            if (o.RecomputeTruth)
+            {
+                // New query set on an existing index: stream the kept shards again for ground truth only.
+                var gtw = Stopwatch.StartNew();
+                var gt = new GroundTruth(scenarios, queries, o.MaxK);
+                long n = 0;
+                for (var seq = 0; seq < o.Shards; seq++)
+                {
+                    var shard = shardSource.WaitFor(seq, Log);
+                    if (shard == null)
+                        break;
+                    var docs = shardSource.Documents(shard, o.Cosine);
+                    gt.Add(docs);
+                    n += docs.Length;
+                }
+
+                truth = gt.Result(n);
+                rows = n;
+                Log($"recomputed ground truth over {n:N0} rows in {gtw.Elapsed.TotalMinutes:F1} min");
+            }
         }
         else
         {
@@ -208,6 +229,37 @@ internal static class RealDataBench
             engine = new MadeleneEngine(o.IndexDir);
             index = Open(engine);
             report["sweepProbeFactor"] = sweep;
+        }
+
+        if (o.SweepOptions.Count > 0)
+        {
+            sampler.Phase = "sweep-options";
+            var sweep = new JsonArray();
+            foreach (var (key, values) in o.SweepOptions)
+            {
+                foreach (var v in values)
+                {
+                    engine.Dispose();
+                    SetOption(o.IndexDir, key, v);
+                    engine = new MadeleneEngine(o.IndexDir);
+                    index = Open(engine);
+                    for (var s = 0; s < scenarios.Length; s++)
+                    {
+                        RunPass(index, scenarios[s], s, queries, truth, rows, primary, false, "warmup", _ => { }, Math.Min(scenarios[s].Queries, o.SweepQueries));
+                        var r = RunPass(index, scenarios[s], s, queries, truth, rows, primary, false, "repeat", Log, Math.Min(scenarios[s].Queries, o.SweepQueries));
+                        r["option"] = key;
+                        r["value"] = v;
+                        sweep.Add(r);
+                    }
+                }
+
+                engine.Dispose();
+                ResetOption(o.IndexDir, key);
+                engine = new MadeleneEngine(o.IndexDir);
+                index = Open(engine);
+            }
+
+            report["sweepOptions"] = sweep;
         }
 
         LogMemory("after queries", Log, report, "memoryAfterQueries");
@@ -372,6 +424,8 @@ internal static class RealDataBench
         sampler.Phase = "compaction";
         var before = index.GetStatistics();
         var io0 = ResourceSampler.IoCounters();
+        var gcPause0 = GC.GetTotalPauseDuration();
+        var gcCount0 = GC.CollectionCount(2);
         var probe = new ConcurrentQueue<(double AtSeconds, double Ms, int Scenario)>();
         using var stop = new CancellationTokenSource();
         var sw = Stopwatch.StartNew();
@@ -429,6 +483,8 @@ internal static class RealDataBench
             ["diskBytesBefore"] = before.DiskBytes,
             ["diskBytesAfter"] = after.DiskBytes,
             ["peakPrivateBytes"] = sampler.PeakPrivateBytes("compaction"),
+            ["gcPauseSeconds"] = (GC.GetTotalPauseDuration() - gcPause0).TotalSeconds,
+            ["gen2Collections"] = GC.CollectionCount(2) - gcCount0,
             ["minFreeBytes"] = sampler.MinFreeBytes("compaction"),
         };
         if (o.QueryDuringCompaction)
@@ -664,8 +720,28 @@ internal static class RealDataBench
         return node;
     }
 
+    private static readonly Dictionary<string, JsonNode?> OriginalOptions = new();
+
+    private static void ResetOption(string dir, string key)
+    {
+        if (OriginalOptions.TryGetValue(key, out var v))
+            foreach (var path in Directory.EnumerateFiles(dir, "index.json", SearchOption.AllDirectories))
+            {
+                var root = JsonNode.Parse(File.ReadAllText(path))!;
+                root["madelene"]![key] = v?.DeepClone();
+                File.WriteAllText(path, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            }
+    }
+
     private static void SetOption(string dir, string key, double value)
     {
+        foreach (var path in Directory.EnumerateFiles(dir, "index.json", SearchOption.AllDirectories))
+        {
+            var root = JsonNode.Parse(File.ReadAllText(path))!;
+            if (!OriginalOptions.ContainsKey(key))
+                OriginalOptions[key] = root["madelene"]![key]?.DeepClone();
+        }
+
         foreach (var path in Directory.EnumerateFiles(dir, "index.json", SearchOption.AllDirectories))
         {
             var root = JsonNode.Parse(File.ReadAllText(path))!;
@@ -1212,6 +1288,9 @@ internal sealed record RealOptions
     public bool Keep { get; init; }
     public bool Reuse { get; init; }
     public bool KeepShards { get; init; }
+    public bool NoReleaseMemory { get; init; }
+    public bool RecomputeTruth { get; init; }
+    public IReadOnlyList<(string Key, double[] Values)> SweepOptions { get; init; } = [];
     public int Seed { get; init; } = 7;
 
     public static RealOptions Parse(string[] args)
@@ -1261,6 +1340,11 @@ internal sealed record RealOptions
             Keep = flags.Contains("--keep"),
             Reuse = flags.Contains("--reuse"),
             KeepShards = flags.Contains("--keep-shards"),
+            NoReleaseMemory = flags.Contains("--no-release-memory"),
+            RecomputeTruth = flags.Contains("--recompute-truth"),
+            SweepOptions = map.TryGetValue("--sweep-options", out var so)
+                ? so.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(x => (x.Split('=')[0], x.Split('=')[1].Split(',').Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray())).ToList()
+                : [],
             Seed = I("--seed", 7),
         };
     }

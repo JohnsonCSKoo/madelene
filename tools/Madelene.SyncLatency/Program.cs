@@ -48,14 +48,13 @@ var definition = new VectorIndexDefinition
     Dimensions = pool.Dims,
     FilterPaths = ["tenantId", "sourceId", "tags"],
     TimePath = "timestamp",
-    Options = new MadeleneIndexOptions { SealRows = o.SealRows, IvfMinRows = 1_000_000, Bucket = TimeSpan.FromDays(1) },
+    Options = new MadeleneIndexOptions { SealRows = o.SealRows, IvfMinRows = 1_000_000, Bucket = TimeSpan.FromDays(1), ReleaseMemoryAfterCompaction = !o.NoReleaseMemory },
 };
 
 var engine = new MadeleneEngine(o.IndexDir);
-if (!o.KeepIndex)
+if (!o.KeepIndex && (engine.TryGetIndex("bench", out _) || engine.FailedIndexes.ContainsKey("bench")))
+    engine.DropIndex("bench");
 {
-    if (engine.TryGetIndex("bench", out _) || engine.FailedIndexes.ContainsKey("bench"))
-        engine.DropIndex("bench");
     await db.DropCollectionAsync("items");
     // Advance the cluster time past the drop. Otherwise the sync's initial checkpoint can equal the drop's
     // optime, and the inclusive change-stream start replays the drop (rebuild loop; see findings).
@@ -131,6 +130,7 @@ var lastSegments = -1;
 MongoIndexSync NewSync() => new(engine, coll, definition, new MongoSyncOptions
 {
     Log = s => Log("sync: " + s),
+    CheckpointEveryChanges = o.CheckpointChanges,
     OnChangeApplied = change =>
     {
         var now = DateTime.UtcNow;
@@ -613,6 +613,8 @@ internal sealed record Options
     public double RestartDown { get; init; } = 10;
     public int SealRows { get; init; } = 250_000;
     public bool KeepIndex { get; init; }
+    public bool NoReleaseMemory { get; init; }
+    public int CheckpointChanges { get; init; } = 50_000;
     public int PoolSize { get; init; } = 500_000;
     public string IndexDir { get; init; } = @"C:\bench\idx\sync";
     public string VectorsDir { get; init; } = @"C:\bench\cache\datacomp-small";
@@ -648,6 +650,8 @@ internal sealed record Options
                 "--restart-down" => o with { RestartDown = D() },
                 "--seal-rows" => o with { SealRows = (int)D() },
                 "--keep-index" => o with { KeepIndex = true },
+                "--no-release-memory" => o with { NoReleaseMemory = true },
+                "--checkpoint-changes" => o with { CheckpointChanges = (int)D() },
                 "--pool-size" => o with { PoolSize = (int)D() },
                 "--index-dir" => o with { IndexDir = N() },
                 "--vectors" => o with { VectorsDir = N() },
