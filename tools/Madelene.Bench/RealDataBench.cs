@@ -54,7 +54,7 @@ internal static class RealDataBench
         var ranksPath = Path.Combine(o.IndexDir, "ranks.json");
         var shardsPath = Path.Combine(o.IndexDir, "shards.json");
         string[][] ranks;
-        if (o.Reuse && File.Exists(ranksPath))
+        if ((o.Reuse || o.ResumeCompaction) && File.Exists(ranksPath))
         {
             ranks = JsonSerializer.Deserialize<string[][]>(File.ReadAllText(ranksPath))!;
             if (File.Exists(shardsPath))
@@ -95,7 +95,21 @@ internal static class RealDataBench
         VectorIndex index;
         long rows;
         Truth truth;
-        if (o.Reuse && engine.TryGetIndex(IndexName, out var existing) && existing.Checkpoint == "bench" && File.Exists(truthPath))
+        var ingestPath = Path.Combine(o.IndexDir, "ingest.json");
+        if (o.ResumeCompaction && engine.TryGetIndex(IndexName, out var ingested) && File.Exists(truthPath))
+        {
+            // Compaction was interrupted (merges in progress are discarded on open): compact the ingested index
+            // without ingesting again. Ingest stats come from ingest.json when an earlier run saved it.
+            index = ingested;
+            truth = JsonSerializer.Deserialize<Truth>(File.ReadAllText(truthPath))!;
+            rows = truth.Rows;
+            if (File.Exists(ingestPath))
+                report["ingest"] = JsonNode.Parse(File.ReadAllText(ingestPath));
+            Log($"resuming compaction of ingested index: {index.GetStatistics()}");
+            Compact(o, index, scenarios, queries, sampler, report, Log);
+            index.Flush("bench");
+        }
+        else if (o.Reuse && engine.TryGetIndex(IndexName, out var existing) && existing.Checkpoint == "bench" && File.Exists(truthPath))
         {
             index = existing;
             truth = JsonSerializer.Deserialize<Truth>(File.ReadAllText(truthPath))!;
@@ -130,6 +144,7 @@ internal static class RealDataBench
             (rows, truth) = Ingest(o, index, shardSource, scenarios, queries, sampler, report, Log);
             File.WriteAllText(truthPath, JsonSerializer.Serialize(truth));
             File.WriteAllText(shardsPath, JsonSerializer.Serialize(shardSource.RowsPerShard));
+            File.WriteAllText(ingestPath, report["ingest"]!.ToJsonString());
 
             if (o.PreCompactionQueries > 0)
             {
@@ -435,7 +450,7 @@ internal static class RealDataBench
             prober = new Thread(() =>
             {
                 var rng = new Random(1);
-                var probeScenarios = new[] { 0, 2 };
+                var probeScenarios = o.ProbeScenarios.ToArray();
                 var i = 0;
                 while (!stop.IsCancellationRequested)
                 {
@@ -1290,6 +1305,8 @@ internal sealed record RealOptions
     public bool KeepShards { get; init; }
     public bool NoReleaseMemory { get; init; }
     public bool RecomputeTruth { get; init; }
+    public bool ResumeCompaction { get; init; }
+    public IReadOnlyList<int> ProbeScenarios { get; init; } = [0, 2];
     public IReadOnlyList<(string Key, double[] Values)> SweepOptions { get; init; } = [];
     public int Seed { get; init; } = 7;
 
@@ -1342,6 +1359,8 @@ internal sealed record RealOptions
             KeepShards = flags.Contains("--keep-shards"),
             NoReleaseMemory = flags.Contains("--no-release-memory"),
             RecomputeTruth = flags.Contains("--recompute-truth"),
+            ResumeCompaction = flags.Contains("--resume-compaction"),
+            ProbeScenarios = L("--probe-scenarios", x => int.Parse(x, CultureInfo.InvariantCulture), [0, 2]),
             SweepOptions = map.TryGetValue("--sweep-options", out var so)
                 ? so.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(x => (x.Split('=')[0], x.Split('=')[1].Split(',').Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray())).ToList()
                 : [],
