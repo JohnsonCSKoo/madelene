@@ -364,7 +364,17 @@ public sealed partial class VectorIndex : IDisposable
         var state = _state;
         long bytes = 0;
         foreach (var seg in state.Segments)
-            bytes += new DirectoryInfo(seg.Directory).EnumerateFiles().Sum(f => f.Length);
+        {
+            // The state is a snapshot: a merge, rebuild or retention pass may delete a retired segment's files
+            // while this runs. Statistics are informational, so a segment that is gone counts as 0 bytes.
+            try
+            {
+                bytes += new DirectoryInfo(seg.Directory).EnumerateFiles().Sum(f => f.Length);
+            }
+            catch (Exception ex) when (ex is DirectoryNotFoundException or FileNotFoundException)
+            {
+            }
+        }
         return new IndexStatistics
         {
             Segments = state.Segments.Length,
