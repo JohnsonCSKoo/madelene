@@ -87,6 +87,7 @@ internal static class RealDataBench
                 IvfMinRows = o.IvfMinRows,
                 Bucket = TimeSpan.FromDays(o.BucketDays),
                 ReleaseMemoryAfterCompaction = !o.NoReleaseMemory,
+                CompactionThreads = o.CompactionThreads,
             },
         };
 
@@ -673,6 +674,30 @@ internal static class RealDataBench
             ["diskBytesBefore"] = before.DiskBytes, ["diskBytesAfter"] = after.DiskBytes,
         };
         log($"retention: dropped {before.LiveSegmentRows - after.LiveSegmentRows:N0} rows in {sw.Elapsed.TotalSeconds:F2} s, freed {(before.DiskBytes - after.DiskBytes) / 1e9:F1} GB");
+        // Last, so the delete and retention counts stay comparable with earlier runs. The same mix through UpsertMany (new ids for its "new" half, other existing ids for the rest).
+        sampler.Phase = "upsert-many";
+        var batch = new IndexDocument[100_000];
+        for (var i = 0; i < batch.Length; i++)
+        {
+            var v = new float[dims];
+            for (var d = 0; d < dims; d++)
+                v[d] = (float)(rng.NextDouble() - 0.5);
+            var id = i % 2 == 0 ? (long)(rng.NextDouble() * rows) : rows + 20_000_000L + i;
+            batch[i] = new IndexDocument(id.ToString(CultureInfo.InvariantCulture), v, source.FieldsFor(rng.Next(), rng), source.TimeFor(rng.NextDouble()));
+        }
+
+        sw.Restart();
+        index.UpsertMany(batch);
+        var manySeconds = sw.Elapsed.TotalSeconds;
+        sw.Restart();
+        index.Flush("bench-mutated");
+        node["upsertMany"] = new JsonObject
+        {
+            ["count"] = batch.Length, ["segments"] = index.GetStatistics().Segments, ["rowsPerSecond"] = batch.Length / manySeconds,
+            ["flushSeconds"] = sw.Elapsed.TotalSeconds,
+        };
+        log($"upsertMany: {batch.Length / manySeconds:N0} rows/s across {index.GetStatistics().Segments} segments, flush {sw.Elapsed.TotalSeconds:F1} s");
+
         report["mutations"] = node;
     }
 
@@ -1306,6 +1331,7 @@ internal sealed record RealOptions
     public bool NoReleaseMemory { get; init; }
     public bool RecomputeTruth { get; init; }
     public bool ResumeCompaction { get; init; }
+    public int CompactionThreads { get; init; }
     public IReadOnlyList<int> ProbeScenarios { get; init; } = [0, 2];
     public IReadOnlyList<(string Key, double[] Values)> SweepOptions { get; init; } = [];
     public int Seed { get; init; } = 7;
@@ -1360,6 +1386,7 @@ internal sealed record RealOptions
             NoReleaseMemory = flags.Contains("--no-release-memory"),
             RecomputeTruth = flags.Contains("--recompute-truth"),
             ResumeCompaction = flags.Contains("--resume-compaction"),
+            CompactionThreads = I("--compaction-threads", 0),
             ProbeScenarios = L("--probe-scenarios", x => int.Parse(x, CultureInfo.InvariantCulture), [0, 2]),
             SweepOptions = map.TryGetValue("--sweep-options", out var so)
                 ? so.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(x => (x.Split('=')[0], x.Split('=')[1].Split(',').Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray())).ToList()
