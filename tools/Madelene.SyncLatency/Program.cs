@@ -197,6 +197,20 @@ var monitor = Task.Run(async () =>
     }
 });
 
+// thread-pool sampler on its own OS thread (so pool starvation can't hide it)
+var poolCsv = new StringBuilder("t_s,threads,pending,completed\n");
+var poolSw = Stopwatch.StartNew();
+var poolThread = new Thread(() =>
+{
+    while (!stopAll.IsCancellationRequested)
+    {
+        lock (poolCsv)
+            poolCsv.Append(CultureInfo.InvariantCulture, $"{poolSw.Elapsed.TotalSeconds:F2},{ThreadPool.ThreadCount},{ThreadPool.PendingWorkItemCount},{ThreadPool.CompletedWorkItemCount}\n");
+        Thread.Sleep(250);
+    }
+}) { IsBackground = true, Name = "pool-sampler" };
+poolThread.Start();
+
 var probes = new ConcurrentQueue<long>();
 var lastWrite = DateTime.UtcNow;
 var prober = new Thread(() =>
@@ -450,6 +464,8 @@ foreach (var g in recs.Values.Where(r => r.Visible != null).GroupBy(r => (int)(r
 }
 
 File.WriteAllText(Path.Combine(o.Results, o.Scenario + "-timeline.csv"), timeline.ToString());
+lock (poolCsv)
+    File.WriteAllText(Path.Combine(o.Results, o.Scenario + "-threadpool.csv"), poolCsv.ToString());
 await Finish();
 
 async Task Finish()

@@ -125,6 +125,23 @@ def render(rep):
                 row.append(f"{rr[0]['recall']:.3f} / {rr[0]['p50Ms']:.1f}" if rr else "–")
             tr.append(row)
         md += ["## probeCandidateFactor sweep (limit 24 / 360): recall / p50 ms", "", table(["Filter", "8 (default)"] + [f(x, 0) for x in facs], tr), ""]
+    so = rep.get("sweepOptions")
+    if so:
+        keys = list(dict.fromkeys((r["option"], r["value"]) for r in so))
+        base = {r["scenario"]: r for r in res if r["config"] == "limit 24/cand 360" and r["pass"] == "repeat"}
+        tr = []
+        for s in scen:
+            row = [s, f"{base[s]['recall']:.3f} / {base[s]['p50Ms']:.1f}" if s in base else "–"]
+            for k in keys:
+                rr = [r for r in so if r["scenario"] == s and (r["option"], r["value"]) == k]
+                row.append(f"{rr[0]['recall']:.3f} / {rr[0]['p50Ms']:.1f} / {int(rr[0]['rowsScored']):,}" if rr else "–")
+            tr.append(row)
+        md += ["## Query-option sweep (limit 24 / 360): recall / p50 ms / rows scored", "",
+               "Each column changes one option from its default; defaults are probeFraction 0.03, probeCandidateFactor 8.", "",
+               table(["Filter", "default"] + [f"{k}={v:g}" for k, v in keys], tr), ""]
+    if comp.get("gcPauseSeconds") is not None:
+        md += [f"- GC during compaction: {f(comp['gcPauseSeconds'], 2)} s paused, {comp.get('gen2Collections')} gen2 collections; "
+               f"min free disk {f(comp.get('minFreeBytes', 0) / 1e9, 0)} GB; read {f(comp.get('readBytes', 0) / 1e9)} GB"]
     mu = rep.get("mutations")
     if mu:
         u, d, r = mu["upsert"], mu["delete"], mu["retention"]

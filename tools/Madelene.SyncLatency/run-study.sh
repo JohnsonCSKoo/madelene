@@ -17,6 +17,10 @@ want S05a-updates-1kps      && run S05a-updates-1kps      --op update --seed-doc
 want S05b-deletes-1kps      && run S05b-deletes-1kps      --op delete --seed-docs 300000 --rate 1000 --seconds 240 --warmup 20
 want S07-during-compaction  && run S07-during-compaction  --prefill 3000000 --prefill-today --rate 1000 --seconds 300 --warmup 20 --compact-at 60
 want S07b-compaction-no-gc  && run S07b-compaction-no-gc  --prefill 3000000 --prefill-today --rate 1000 --seconds 300 --warmup 20 --compact-at 60 --no-release-memory
+want S07c-compaction-pool  && run S07c-compaction-pool  --prefill 3000000 --prefill-today --rate 1000 --seconds 300 --warmup 20 --compact-at 60 --no-release-memory
+want S03e-10kps-ckpt-500k-noprobe && run S03e-10kps-ckpt-500k-noprobe --rate 10000 --seconds 120 --warmup 20 --probe-every 100000000 --checkpoint-changes 500000
+want S03g-10kps-noprobe     && run S03g-10kps-noprobe     --rate 10000 --seconds 120 --warmup 20 --probe-every 100000000
+want S03f-drain-noprobe     && run S03f-drain-noprobe     --rate 0 --writers 8 --seconds 15 --warmup 0 --probe-every 100000000
 want S08a-index-12.8M       && run S08a-index-12.8M       --prefill 12800000 --prefill-days 13 --prefill-compact --rate 1000 --seconds 300 --warmup 20
 want S09a-single-w1         && run S09a-single-w1         --w 1 --rate 1000 --seconds 300 --warmup 20
 want S10-initial-sync-1M    && run S10-initial-sync-1M    --seed-docs 1000000 --seconds 0
