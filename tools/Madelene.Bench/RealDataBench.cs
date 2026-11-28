@@ -368,9 +368,19 @@ internal static class RealDataBench
             var t = Stopwatch.StartNew();
             foreach (var doc in prepared.Docs)
             {
+                var gcPause0 = GC.GetTotalPauseDuration();
+                var gen2Count0 = GC.CollectionCount(2);
                 t.Restart();
                 index.Insert(doc);
-                insertHist.Add(t.Elapsed.TotalMilliseconds);
+                var ms = t.Elapsed.TotalMilliseconds;
+                insertHist.Add(ms);
+                if (ms >= 1000)
+                {
+                    // Where writer stalls come from: GC pauses during the insert, or waiting for a seal.
+                    var st = index.GetStatistics();
+                    log($"stall: insert took {ms:F0} ms; GC paused {(GC.GetTotalPauseDuration() - gcPause0).TotalMilliseconds:F0} ms, " +
+                        $"gen2 +{GC.CollectionCount(2) - gen2Count0}; segments {st.Segments}, buffered {st.BufferedRows:N0}");
+                }
             }
 
             var secs = sw.Elapsed.TotalSeconds;
