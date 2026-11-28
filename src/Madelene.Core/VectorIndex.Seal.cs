@@ -13,9 +13,16 @@ namespace Madelene;
 /// </summary>
 public sealed partial class VectorIndex
 {
-    /// <summary>Shared by all indexes: seals are small and frequent, and must not queue behind a merge.</summary>
+    /// <summary>
+    /// Shared by all indexes: seals are small and frequent, and must not queue behind a merge. Seals are on the
+    /// write path: if they build slower than the writer fills buffers, <see cref="MadeleneIndexOptions.MaxPendingSeals"/>
+    /// makes the writer wait for a whole build, which is the stall background seals are meant to remove. With a
+    /// quarter of the cores at normal priority, competing with other CPU work in the process, a 768-d seal ran at
+    /// ~67k rows/s, below one writer's insert rate. Half the cores, above normal priority: seals are short bursts,
+    /// so they take CPU from searches and merges only briefly.
+    /// </summary>
     private static readonly Lazy<DedicatedScheduler> s_sealScheduler =
-        new(() => new DedicatedScheduler("madelene-seal", System.Math.Max(2, Environment.ProcessorCount / 4), ThreadPriority.Normal));
+        new(() => new DedicatedScheduler("madelene-seal", System.Math.Max(2, Environment.ProcessorCount / 2), ThreadPriority.AboveNormal));
 
     private readonly Queue<SealJob> _sealQueue = new();
     private Thread? _sealer;
