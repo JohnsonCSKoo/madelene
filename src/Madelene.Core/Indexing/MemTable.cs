@@ -10,76 +10,79 @@ namespace Madelene.Indexing;
 /// Sealed into an immutable segment when full or at a checkpoint.
 /// Not persisted: after a crash the host replays its change feed from the last checkpoint.
 /// </summary>
+/// <remarks>
+/// Rows live in fixed-size chunks that are never moved, and the row count is published after the row is
+/// written. A search reads the count and the chunk table once and scans that snapshot without a lock, so writes
+/// never wait for a scan (a scan of a full buffer takes milliseconds to seconds under load). Writers serialize on
+/// a lock among themselves. A delete that lands during a scan may or may not be seen by it, which is the same
+/// outcome as the scan running just before or just after the delete.
+/// </remarks>
 internal sealed class MemTable
 {
-    private readonly ReaderWriterLockSlim _lock = new(LockRecursionPolicy.NoRecursion);
-    private readonly List<MemRow> _rows = [];
+    private const int ChunkShift = 12;
+    private const int ChunkRows = 1 << ChunkShift;
+
+    private readonly object _gate = new();
     private readonly Dictionary<string, int> _byId = new(StringComparer.Ordinal);
+    private MemRow[][] _chunks = [];
+    private int _count;
     private int _live;
 
-    public int LiveCount
-    {
-        get
-        {
-            _lock.EnterReadLock();
-            try { return _live; }
-            finally { _lock.ExitReadLock(); }
-        }
-    }
+    public int LiveCount => Volatile.Read(ref _live);
 
     public void Upsert(MemRow row)
     {
-        _lock.EnterWriteLock();
-        try
+        lock (_gate)
         {
-            if (_byId.TryGetValue(row.Id, out var existing) && !_rows[existing].Deleted)
+            if (_byId.TryGetValue(row.Id, out var existing) && !RowAt(existing).Deleted)
             {
-                _rows[existing].Deleted = true;
+                RowAt(existing).Deleted = true;
                 _live--;
             }
 
-            _byId[row.Id] = _rows.Count;
-            _rows.Add(row);
+            var slot = _count;
+            var chunk = slot >> ChunkShift;
+            if (chunk == _chunks.Length)
+            {
+                var grown = new MemRow[_chunks.Length + 1][];
+                Array.Copy(_chunks, grown, _chunks.Length);
+                grown[chunk] = new MemRow[ChunkRows];
+                Volatile.Write(ref _chunks, grown);
+            }
+
+            _chunks[chunk][slot & (ChunkRows - 1)] = row;
+            _byId[row.Id] = slot;
+            Volatile.Write(ref _count, slot + 1); // publish the row after it is written
             _live++;
-        }
-        finally
-        {
-            _lock.ExitWriteLock();
         }
     }
 
     public bool Delete(string id)
     {
-        _lock.EnterWriteLock();
-        try
+        lock (_gate)
         {
-            if (!_byId.Remove(id, out var slot) || _rows[slot].Deleted)
+            if (!_byId.Remove(id, out var slot) || RowAt(slot).Deleted)
                 return false;
-            _rows[slot].Deleted = true;
+            RowAt(slot).Deleted = true;
             _live--;
             return true;
-        }
-        finally
-        {
-            _lock.ExitWriteLock();
         }
     }
 
     public bool Contains(string id)
     {
-        _lock.EnterReadLock();
-        try { return _byId.TryGetValue(id, out var slot) && !_rows[slot].Deleted; }
-        finally { _lock.ExitReadLock(); }
+        lock (_gate)
+            return _byId.TryGetValue(id, out var slot) && !RowAt(slot).Deleted;
     }
 
     public int DeleteWhere(Func<MemRow, bool> predicate)
     {
-        _lock.EnterWriteLock();
-        try
+        lock (_gate)
         {
             var removed = 0;
-            foreach (var row in _rows)
+            for (var i = 0; i < _count; i++)
             {
+                var row = RowAt(i);
                 if (row.Deleted || !predicate(row))
                     continue;
                 row.Deleted = true;
@@ -90,72 +93,82 @@ internal sealed class MemTable
 
             return removed;
         }
-        finally
-        {
-            _lock.ExitWriteLock();
-        }
     }
 
     /// <summary>Live rows (snapshot), used when sealing.</summary>
     public List<MemRow> LiveRows()
     {
-        _lock.EnterReadLock();
-        try { return _rows.Where(r => !r.Deleted).ToList(); }
-        finally { _lock.ExitReadLock(); }
+        lock (_gate)
+        {
+            var rows = new List<MemRow>(_live);
+            for (var i = 0; i < _count; i++)
+            {
+                var row = RowAt(i);
+                if (!row.Deleted)
+                    rows.Add(row);
+            }
+
+            return rows;
+        }
     }
 
-    /// <summary>Exact search over live rows. Scores are raw inner products.</summary>
+    /// <summary>Exact search over live rows. Scores are raw inner products. Takes no lock (see remarks).</summary>
     public void Search(ReadOnlySpan<float> query, FilterNode filter, string? timePath, TopK results, ref int matched)
     {
+        // Count first: every row below it was written, and its chunk published, before the count was.
+        var count = Volatile.Read(ref _count);
+        var chunks = Volatile.Read(ref _chunks);
+        if (count == 0)
+            return;
         var q = query.ToArray();
-        _lock.EnterReadLock();
-        try
-        {
-            if (_rows.Count == 0)
-                return;
-            var local = 0;
-            var sync = new object();
-            Parallel.ForEach(
-                System.Collections.Concurrent.Partitioner.Create(0, _rows.Count, 4096),
-                () => new TopK(results.Capacity),
-                (range, _, top) =>
+        var local = 0;
+        var sync = new object();
+        Parallel.ForEach(
+            System.Collections.Concurrent.Partitioner.Create(0, count, 4096),
+            () => new TopK(results.Capacity),
+            (range, _, top) =>
+            {
+                var hits = 0;
+                for (var i = range.Item1; i < range.Item2; i++)
                 {
-                    var count = 0;
-                    for (var i = range.Item1; i < range.Item2; i++)
-                    {
-                        var row = _rows[i];
-                        if (row.Deleted || !DocumentFilterEvaluator.Matches(filter, row.Fields, timePath, row.TimeOrNull))
-                            continue;
-                        count++;
-                        top.Add(VectorMath.Dot(q, row.Vector), new Candidate(row));
-                    }
+                    var row = chunks[i >> ChunkShift][i & (ChunkRows - 1)];
+                    if (row.Deleted || !DocumentFilterEvaluator.Matches(filter, row.Fields, timePath, row.TimeOrNull))
+                        continue;
+                    hits++;
+                    top.Add(VectorMath.Dot(q, row.Vector), new Candidate(row));
+                }
 
-                    Interlocked.Add(ref local, count);
-                    return top;
-                },
-                top =>
-                {
-                    lock (sync)
-                        results.Merge(top);
-                });
-            matched += local;
-        }
-        finally
-        {
-            _lock.ExitReadLock();
-        }
+                Interlocked.Add(ref local, hits);
+                return top;
+            },
+            top =>
+            {
+                lock (sync)
+                    results.Merge(top);
+            });
+        matched += local;
     }
+
+    private MemRow RowAt(int slot) => _chunks[slot >> ChunkShift][slot & (ChunkRows - 1)];
 }
 
 internal sealed class MemRow
 {
+    private volatile bool _deleted;
+
     public required string Id { get; init; }
     public required float[] Vector { get; init; }
     public required IReadOnlyDictionary<string, IReadOnlyList<FieldValue>> Fields { get; init; }
     public required IReadOnlyList<string> Terms { get; init; }
     public long Time { get; init; } = long.MinValue;
     public long? TimeOrNull => Time == long.MinValue ? null : Time;
-    public bool Deleted { get; set; }
+
+    /// <summary>Set under the owning buffer's lock; read without it by searches and by the background seal.</summary>
+    public bool Deleted
+    {
+        get => _deleted;
+        set => _deleted = value;
+    }
 
     public BuildRow ToBuildRow() => new() { Id = Id, Vector = Vector, Terms = Terms, Time = Time };
 }

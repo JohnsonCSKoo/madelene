@@ -19,14 +19,28 @@ public sealed partial class VectorIndex
         lock (_compactLock)
         {
             var replaced = 0;
-            foreach (var group in PlanCompaction(force))
+            try
             {
-                var merged = CompactGroup(group);
-                replaced += merged;
-                if (merged > 0 && Definition.Options.ReleaseMemoryAfterCompaction)
-                    ReleaseCompactionMemory();
+                foreach (var group in PlanCompaction(force))
+                {
+                    if (_disposed)
+                        break;
+                    replaced += CompactGroup(group);
+                }
+            }
+            finally
+            {
+                if (_disposed)
+                {
+                    _compactionScheduler?.Dispose();
+                    _compactionScheduler = null;
+                }
             }
 
+            // Once per call, not per merged bucket: a bulk compaction of 100 buckets ran 457 gen-2 collections
+            // (60 s of pauses) when this ran after every merge.
+            if (replaced > 0 && Definition.Options.ReleaseMemoryAfterCompaction)
+                ReleaseCompactionMemory();
             return replaced;
         }
     }
@@ -77,7 +91,7 @@ public sealed partial class VectorIndex
             Segment? merged = null;
             if (rows.Count > 0)
             {
-                var dir = SegmentBuilder.Build(Directory, newId, group[0].Meta.Bucket, rows, Definition, _rotation);
+                var dir = SegmentBuilder.Build(Directory, newId, group[0].Meta.Bucket, rows, Definition, _rotation, CompactionParallelism());
                 merged = Segment.Open(dir, tombstoneGeneration: 0);
             }
 

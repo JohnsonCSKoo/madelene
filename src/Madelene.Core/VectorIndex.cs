@@ -98,7 +98,7 @@ public sealed partial class VectorIndex : IDisposable
                 frozen.Delete(row.Id);
             state.Active.Upsert(row);
             if (state.Active.LiveCount >= Definition.Options.SealRows)
-                SealLocked(checkpoint: null);
+                SealLocked(force: false);
         }
     }
 
@@ -116,14 +116,74 @@ public sealed partial class VectorIndex : IDisposable
             var state = _state;
             state.Active.Upsert(row);
             if (state.Active.LiveCount >= Definition.Options.SealRows)
-                SealLocked(checkpoint: null);
+                SealLocked(force: false);
         }
     }
 
+    /// <summary>
+    /// Upserts documents in order, with the same result as calling <see cref="Upsert"/> for each. The per-segment
+    /// id lookups for a batch run in parallel across segments, which is what dominates a single upsert once there
+    /// are many segments.
+    /// </summary>
     public void UpsertMany(IEnumerable<IndexDocument> documents)
     {
+        const int batchSize = 4096;
+        var batch = new List<MemRow>(batchSize);
         foreach (var doc in documents)
-            Upsert(doc);
+        {
+            batch.Add(Prepare(doc));
+            if (batch.Count == batchSize)
+            {
+                UpsertBatch(batch);
+                batch.Clear();
+            }
+        }
+
+        if (batch.Count > 0)
+            UpsertBatch(batch);
+    }
+
+    private void UpsertBatch(List<MemRow> rows)
+    {
+        var hashes = new ulong[rows.Count];
+        for (var i = 0; i < rows.Count; i++)
+            hashes[i] = Hashing.Hash64(rows[i].Id);
+        lock (_writeLock)
+        {
+            ThrowIfDisposed();
+            // Tombstone every older version in the segments first (all under this lock hold, so a compaction
+            // swap carries them over), then add the rows in order. A seal below may release the lock while it
+            // waits for capacity; rows already sealed are then found in the frozen buffers, not in segments.
+            var segments = _state.Segments;
+            var found = new System.Collections.Concurrent.ConcurrentBag<(Segment Segment, int Row)>();
+            Parallel.For(0, segments.Length, s =>
+            {
+                var seg = segments[s];
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    var row = seg.FindRow(rows[i].Id, hashes[i]);
+                    if (row >= 0)
+                        found.Add((seg, row));
+                }
+            });
+            foreach (var (seg, row) in found)
+                seg.Delete(row);
+
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var row = rows[i];
+                var state = _state;
+                // The segment set changed while a seal wait released the lock (a buffer was published, or a
+                // compaction swapped segments): look this row up again the slow way.
+                if (!ReferenceEquals(state.Segments, segments))
+                    DeleteFromSegments(state, row.Id, hashes[i]);
+                foreach (var frozen in state.Frozen)
+                    frozen.Delete(row.Id);
+                state.Active.Upsert(row);
+                if (state.Active.LiveCount >= Definition.Options.SealRows)
+                    SealLocked(force: false);
+            }
+        }
     }
 
     /// <summary>Deletes a document by id. Returns true if a live copy was found.</summary>
@@ -151,10 +211,9 @@ public sealed partial class VectorIndex : IDisposable
         lock (_writeLock)
         {
             ThrowIfDisposed();
-            if (_state.Active.LiveCount > 0)
-                SealLocked(checkpoint);
-            else
-                PersistLocked(checkpoint);
+            SealLocked(force: true);
+            WaitForSealsLocked(); // the checkpoint may only cover rows that are in segments on disk
+            PersistLocked(checkpoint);
         }
     }
 
@@ -254,44 +313,6 @@ public sealed partial class VectorIndex : IDisposable
         };
     }
 
-    private void SealLocked(string? checkpoint)
-    {
-        var state = _state;
-        var frozen = state.Active;
-        _state = state with { Active = new MemTable(), Frozen = [.. state.Frozen, frozen] };
-
-        var rows = frozen.LiveRows();
-        var created = new List<Segment>();
-        var bucketMs = System.Math.Max(1L, (long)Definition.Options.Bucket.TotalMilliseconds);
-        try
-        {
-            foreach (var group in rows.GroupBy(r => r.Time == long.MinValue ? long.MinValue : FloorDiv(r.Time, bucketMs)).OrderBy(g => g.Key))
-            {
-                var id = _manifest.NextSegmentId++;
-                var dir = SegmentBuilder.Build(Directory, id, group.Key, group.Select(r => r.ToBuildRow()).ToList(), Definition, _rotation);
-                created.Add(Segment.Open(dir, tombstoneGeneration: 0));
-            }
-        }
-        catch
-        {
-            // e.g. disk full: put the buffer back so nothing is lost and later checkpoints can't skip it.
-            // No other write can have happened meanwhile (we hold the write lock).
-            foreach (var seg in created)
-                seg.Retire(deleteFiles: true);
-            var failed = _state;
-            _state = failed with { Active = frozen, Frozen = failed.Frozen.Where(f => !ReferenceEquals(f, frozen)).ToArray() };
-            throw;
-        }
-
-        var current = _state;
-        _state = current with
-        {
-            Segments = [.. current.Segments, .. created],
-            Frozen = current.Frozen.Where(f => !ReferenceEquals(f, frozen)).ToArray(),
-        };
-        PersistLocked(checkpoint);
-    }
-
     private static long FloorDiv(long a, long b) => a >= 0 ? a / b : -((-a + b - 1) / b);
 
     private void PersistLocked(string? checkpoint)
@@ -358,14 +379,26 @@ public sealed partial class VectorIndex : IDisposable
 
     public void Dispose()
     {
+        Thread? sealer;
         lock (_writeLock)
         {
             if (_disposed)
                 return;
             _disposed = true;
+            sealer = _sealer;
+            Monitor.PulseAll(_writeLock); // wake writers waiting for seal capacity, and the sealer
+        }
+
+        // A build in progress finishes and is discarded; buffered rows are not durable anyway (the host replays
+        // from the checkpoint, which never covers unsealed rows).
+        sealer?.Join();
+        lock (_writeLock)
+        {
             foreach (var seg in _state.Segments)
                 seg.Retire(deleteFiles: false);
         }
+
+        DisposeCompactionScheduler();
     }
 
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_disposed, this);

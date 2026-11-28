@@ -13,8 +13,11 @@ internal static class SegmentBuilder
 {
     private const int ChunkRows = 16_384;
 
-    public static string Build(string indexDirectory, long segmentId, long bucket, IReadOnlyList<BuildRow> rows, VectorIndexDefinition definition, RandomRotation rotation)
+    /// <param name="parallel">Where the build's parallel loops run; the index passes its seal or compaction scheduler.</param>
+    public static string Build(string indexDirectory, long segmentId, long bucket, IReadOnlyList<BuildRow> rows, VectorIndexDefinition definition, RandomRotation rotation,
+        ParallelOptions? parallel = null)
     {
+        parallel ??= Indexing.DedicatedScheduler.SharedPool;
         if (rows.Count == 0)
             throw new ArgumentException("Cannot build an empty segment.", nameof(rows));
 
@@ -41,8 +44,8 @@ internal static class SegmentBuilder
         {
             var lists = (int)System.Math.Clamp(System.Math.Round(definition.Options.IvfListsPerSqrtRow * System.Math.Sqrt(n)), 2, 65_536);
             var sample = (int)System.Math.Min(n, System.Math.Min(500_000L, lists * 128L));
-            centroids = SphericalKMeans.Train(new DecodedVectors(rows, dims), lists, iterations: 10, maxSample: sample, seed: unchecked((int)segmentId * 7919 + 17));
-            labels = SphericalKMeans.Assign(n, dims, (i, buffer) => rows[i].CopyVectorTo(buffer), centroids);
+            centroids = SphericalKMeans.Train(new DecodedVectors(rows, dims), lists, iterations: 10, maxSample: sample, seed: unchecked((int)segmentId * 7919 + 17), parallel);
+            labels = SphericalKMeans.Assign(n, dims, (i, buffer) => rows[i].CopyVectorTo(buffer), centroids, parallel);
         }
         else
         {
@@ -74,7 +77,7 @@ internal static class SegmentBuilder
             for (var start = 0; start < n; start += ChunkRows)
             {
                 var count = System.Math.Min(ChunkRows, n - start);
-                Parallel.For(0, count, () => (new float[dims], new float[dims], new float[dims]), (i, _, scratch) =>
+                Parallel.For(0, count, parallel, () => (new float[dims], new float[dims], new float[dims]), (i, _, scratch) =>
                 {
                     var newRow = start + i;
                     var src = order[newRow];

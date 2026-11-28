@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Madelene.Mongo;
 using MongoDB.Bson;
 using MongoDB.Driver;
@@ -114,6 +115,61 @@ public sealed class MongoSyncIntegrationTests
                 await cts.CancelAsync();
                 await run;
             }
+        }
+        finally
+        {
+            await client.DropDatabaseAsync(dbName);
+        }
+    }
+
+    /// <summary>
+    /// A sync whose initial scan starts right after the collection was dropped reads the drop's optime as its start
+    /// time. Starting the change stream at (not after) that time replayed the drop, which rebuilt the index, which
+    /// read the same time again: three rebuilds, then an exception.
+    /// </summary>
+    [Fact]
+    public async Task SyncStartedRightAfterADropDoesNotRebuildInALoop()
+    {
+        var uri = Environment.GetEnvironmentVariable("MADELENE_MONGO_URI");
+        if (string.IsNullOrEmpty(uri))
+            return; // not configured: skip
+
+        var client = new MongoClient(uri);
+        var dbName = "madelene_it_" + Guid.NewGuid().ToString("N")[..8];
+        var db = client.GetDatabase(dbName);
+        var items = db.GetCollection<BsonDocument>("items");
+        using var tmp = new TempDirectory();
+        try
+        {
+            var rng = new Random(3);
+            BsonDocument Item(int i) => new()
+            {
+                { "_id", ObjectId.GenerateNewId() },
+                { "tenantId", "t1" },
+                { "timestamp", DateTime.UtcNow },
+                { "data", new BsonDocument("vector", new BsonArray(TestData.Gaussian(rng, Dims).Select(f => (double)f))) },
+            };
+            await items.InsertManyAsync(Enumerable.Range(0, 10).Select(Item));
+            await db.DropCollectionAsync("items"); // the last write before the sync starts
+
+            var definition = new VectorIndexDefinition { Name = "items.drop", VectorPath = "data.vector", Dimensions = Dims, FilterPaths = ["tenantId"] };
+            var log = new ConcurrentQueue<string>();
+            var options = new MongoSyncOptions
+            {
+                CheckpointInterval = TimeSpan.FromMilliseconds(200),
+                MaxAwaitTime = TimeSpan.FromMilliseconds(100),
+                Log = log.Enqueue,
+            };
+            using var engine = new MadeleneEngine(tmp.Path);
+            var sync = new MongoIndexSync(engine, items, definition, options);
+            using var cts = new CancellationTokenSource();
+            var run = sync.RunAsync(cts.Token);
+            await Task.Delay(1_500);
+            await items.InsertManyAsync(Enumerable.Range(0, 5).Select(Item));
+            await WaitFor(() => Live(sync.Index) == 5, "tail after drop", run);
+            Assert.DoesNotContain(log, line => line.StartsWith("Rebuilding", StringComparison.Ordinal));
+            await cts.CancelAsync();
+            await run;
         }
         finally
         {

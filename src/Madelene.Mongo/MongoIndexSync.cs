@@ -121,8 +121,13 @@ public sealed class MongoIndexSync
 
     private const int MaxConsecutiveRebuilds = 3;
 
-    private static bool IsResyncRequired(Exception ex) =>
-        ex is MongoSyncInvalidatedException || ex is MongoCommandException { Code: 286 or 280 };
+    /// <summary>
+    /// Errors after which the checkpoint can't be resumed and only a rebuild helps: the stream was invalidated,
+    /// 286 ChangeStreamHistoryLost, 280 ChangeStreamFatalError, 136 CappedPositionLost (the oplog rolled over
+    /// while the cursor was reading it).
+    /// </summary>
+    internal static bool IsResyncRequired(Exception ex) =>
+        ex is MongoSyncInvalidatedException || ex is MongoCommandException { Code: 286 or 280 or 136 };
 
     private void Rebuild(string reason)
     {
@@ -175,7 +180,7 @@ public sealed class MongoIndexSync
         };
         var checkpoint = Index.Checkpoint!;
         if (checkpoint.StartsWith(TimestampPrefix, StringComparison.Ordinal))
-            options.StartAtOperationTime = new BsonTimestamp(long.Parse(checkpoint[TimestampPrefix.Length..], System.Globalization.CultureInfo.InvariantCulture));
+            options.StartAtOperationTime = StartAfter(long.Parse(checkpoint[TimestampPrefix.Length..], System.Globalization.CultureInfo.InvariantCulture));
         else if (checkpoint.StartsWith(ResumeTokenPrefix, StringComparison.Ordinal))
             options.ResumeAfter = BsonDocument.Parse(checkpoint[ResumeTokenPrefix.Length..]);
         else
@@ -239,6 +244,14 @@ public sealed class MongoIndexSync
         if (token != null)
             Index.Flush(ResumeTokenPrefix + token.ToJson());
     }
+
+    /// <summary>
+    /// The change-stream start for a timestamp checkpoint. The checkpoint is the operation time read before the
+    /// initial scan, so every operation at or before it is already in the scan. <c>startAtOperationTime</c> is
+    /// inclusive: starting at the checkpoint itself would replay that operation, and when it is the collection
+    /// drop that triggered the rebuild, the sync would rebuild again in a loop. Start one tick later instead.
+    /// </summary>
+    internal static BsonTimestamp StartAfter(long checkpointTimestamp) => new(checkpointTimestamp + 1);
 
     private void Apply(ChangeStreamDocument<BsonDocument> change)
     {

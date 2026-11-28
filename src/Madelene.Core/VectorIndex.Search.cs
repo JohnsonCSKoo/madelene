@@ -227,7 +227,8 @@ public sealed partial class VectorIndex
 
     /// <summary>
     /// Chooses the rows to scan. Exact queries, single-list segments and segments with at most
-    /// <see cref="MadeleneIndexOptions.ExactScanThreshold"/> matching rows are scanned whole. The other segments
+    /// <see cref="MadeleneIndexOptions.ExactScanThreshold"/> matching rows (or at most
+    /// <see cref="MadeleneIndexOptions.FlatScanFraction"/> of their rows) are scanned whole. The other segments
     /// share one IVF probe budget: lists are ranked by their centroid's similarity to the query across all of
     /// them and taken best-first until they hold <see cref="MadeleneIndexOptions.ProbeCandidateFactor"/> × pool
     /// matching rows and at least the list floor (<see cref="MadeleneIndexOptions.ProbeFraction"/> × mean lists
@@ -243,7 +244,8 @@ public sealed partial class VectorIndex
         for (var i = 0; i < n; i++)
         {
             var (seg, _, matched) = candidates[i];
-            isFlat[i] = request.Exact || seg.Clusters == 1 || matched <= options.ExactScanThreshold;
+            isFlat[i] = request.Exact || seg.Clusters == 1 || matched <= options.ExactScanThreshold
+                        || matched <= options.FlatScanFraction * seg.LiveRows;
         }
 
         // Similarity of the query to every centroid, and each IVF segment's lists in best-first order.

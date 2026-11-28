@@ -29,7 +29,7 @@ public sealed record MadeleneIndexOptions
     /// Floor on the IVF lists probed per query, as a fraction of one segment's lists. The searched IVF segments
     /// share one budget: the floor is this × mean lists per segment × √(IVF segments searched).
     /// </summary>
-    public double ProbeFraction { get; init; } = 0.03;
+    public double ProbeFraction { get; init; } = 0.1;
 
     /// <summary>Lists are probed (best-first across all searched segments) until they hold this × the rescore pool matching rows.</summary>
     public double ProbeCandidateFactor { get; init; } = 8.0;
@@ -51,6 +51,26 @@ public sealed record MadeleneIndexOptions
 
     /// <summary>If a segment has this few rows matching the filter, scan them all instead of probing.</summary>
     public int ExactScanThreshold { get; init; } = 100_000;
+
+    /// <summary>
+    /// Also scan a segment's matching rows whole when the filter matches at most this fraction of its rows.
+    /// The IVF lists nearest the query hold few of a selective filter's rows, so probing them scores too few
+    /// matching rows; scanning only the matching 1-bit codes is cheap in comparison. 0 turns it off.
+    /// </summary>
+    public double FlatScanFraction { get; init; } = 0.05;
+
+    /// <summary>
+    /// Threads that build merged segments during compaction (k-means, encoding). They run on their own
+    /// scheduler, not the shared thread pool, so searches and the host's async work keep running.
+    /// 0 means half the logical processors.
+    /// </summary>
+    public int CompactionThreads { get; init; }
+
+    /// <summary>
+    /// Sealed write buffers waiting to be built into segments in the background. A writer that would exceed
+    /// it waits for the oldest seal. Each pending buffer stays searchable (exactly) until its segment is published.
+    /// </summary>
+    public int MaxPendingSeals { get; init; } = 2;
 
     /// <summary>Compaction merges a bucket once it has this many segments.</summary>
     public int MergeFactor { get; init; } = 4;
@@ -99,7 +119,8 @@ public sealed record VectorIndexDefinition
         ArgumentException.ThrowIfNullOrWhiteSpace(VectorPath);
         if (Dimensions is < 8 or > 8192)
             throw new ArgumentOutOfRangeException(nameof(Dimensions), Dimensions, "numDimensions must be between 8 and 8192.");
-        if (Options.SealRows < 1 || Options.IvfMinRows < 2 || Options.MergeFactor < 2)
+        if (Options.SealRows < 1 || Options.IvfMinRows < 2 || Options.MergeFactor < 2 || Options.MaxPendingSeals < 1
+            || Options.CompactionThreads < 0 || Options.FlatScanFraction is < 0 or > 1)
             throw new ArgumentException("Invalid index options.");
     }
 
@@ -153,6 +174,9 @@ public sealed record VectorIndexDefinition
                 ProbeFraction = m["probeFraction"]?.GetValue<double>() ?? options.ProbeFraction,
                 ProbeCandidateFactor = m["probeCandidateFactor"]?.GetValue<double>() ?? options.ProbeCandidateFactor,
                 ExactScanThreshold = m["exactScanThreshold"]?.GetValue<int>() ?? options.ExactScanThreshold,
+                FlatScanFraction = m["flatScanFraction"]?.GetValue<double>() ?? options.FlatScanFraction,
+                CompactionThreads = m["compactionThreads"]?.GetValue<int>() ?? options.CompactionThreads,
+                MaxPendingSeals = m["maxPendingSeals"]?.GetValue<int>() ?? options.MaxPendingSeals,
                 MinRescorePool = m["minRescorePool"]?.GetValue<int>() ?? options.MinRescorePool,
                 RescorePoolFraction = m["rescorePoolFraction"]?.GetValue<double>() ?? options.RescorePoolFraction,
                 RescorePoolPerLimit = m["rescorePoolPerLimit"]?.GetValue<int>() ?? options.RescorePoolPerLimit,
@@ -207,6 +231,9 @@ public sealed record VectorIndexDefinition
                 ["probeFraction"] = Options.ProbeFraction,
                 ["probeCandidateFactor"] = Options.ProbeCandidateFactor,
                 ["exactScanThreshold"] = Options.ExactScanThreshold,
+                ["flatScanFraction"] = Options.FlatScanFraction,
+                ["compactionThreads"] = Options.CompactionThreads,
+                ["maxPendingSeals"] = Options.MaxPendingSeals,
                 ["minRescorePool"] = Options.MinRescorePool,
                 ["rescorePoolFraction"] = Options.RescorePoolFraction,
                 ["rescorePoolPerLimit"] = Options.RescorePoolPerLimit,

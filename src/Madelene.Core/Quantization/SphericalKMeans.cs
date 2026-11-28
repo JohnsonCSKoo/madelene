@@ -5,8 +5,9 @@ namespace Madelene.Quantization;
 /// <summary>Spherical k-means (cosine) used to build the IVF layer of large segments.</summary>
 internal static class SphericalKMeans
 {
-    public static float[][] Train(IReadOnlyList<float[]> points, int k, int iterations, int maxSample, int seed)
+    public static float[][] Train(IReadOnlyList<float[]> points, int k, int iterations, int maxSample, int seed, ParallelOptions? parallel = null)
     {
+        parallel ??= Indexing.DedicatedScheduler.SharedPool;
         ArgumentOutOfRangeException.ThrowIfLessThan(k, 1);
         var rng = new Random(seed);
         var dims = points[0].Length;
@@ -24,7 +25,7 @@ internal static class SphericalKMeans
         var labels = new int[sample.Length];
         for (var iter = 0; iter < iterations; iter++)
         {
-            AssignInto(sample, centroids, labels);
+            AssignInto(sample, centroids, labels, parallel);
 
             var sums = new double[k][];
             var counts = new int[k];
@@ -61,15 +62,15 @@ internal static class SphericalKMeans
     public static int[] Assign(IReadOnlyList<float[]> points, float[][] centroids)
     {
         var labels = new int[points.Count];
-        AssignInto(points, centroids, labels);
+        AssignInto(points, centroids, labels, Indexing.DedicatedScheduler.SharedPool);
         return labels;
     }
 
     /// <summary>Assigns <paramref name="count"/> points that <paramref name="load"/> writes into a per-thread buffer.</summary>
-    public static int[] Assign(int count, int dims, Action<int, float[]> load, float[][] centroids)
+    public static int[] Assign(int count, int dims, Action<int, float[]> load, float[][] centroids, ParallelOptions? parallel = null)
     {
         var labels = new int[count];
-        Parallel.For(0, count, () => new float[dims], (i, _, p) =>
+        Parallel.For(0, count, parallel ?? Indexing.DedicatedScheduler.SharedPool, () => new float[dims], (i, _, p) =>
         {
             load(i, p);
             labels[i] = Nearest(p, centroids);
@@ -95,9 +96,9 @@ internal static class SphericalKMeans
         return best;
     }
 
-    private static void AssignInto(IReadOnlyList<float[]> points, float[][] centroids, int[] labels)
+    private static void AssignInto(IReadOnlyList<float[]> points, float[][] centroids, int[] labels, ParallelOptions parallel)
     {
-        Parallel.For(0, points.Count, i => labels[i] = Nearest(points[i], centroids));
+        Parallel.For(0, points.Count, parallel, i => labels[i] = Nearest(points[i], centroids));
     }
 
     private static float[] Normalized(float[] v)
