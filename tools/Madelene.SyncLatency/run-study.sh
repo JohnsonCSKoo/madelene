@@ -2,7 +2,7 @@
 # Runs the MongoDB -> Madelene latency scenarios one after another. Usage: run-study.sh [scenario ...]
 set -u
 H="dotnet $(dirname "$0")/bin/Release/net10.0/Madelene.SyncLatency.dll"
-R=/c/bench/results/mongo-sync/raw
+R=${RESULTS:-/c/bench/results/mongo-sync/raw}
 run() { name=$1; shift; echo "=== $name $(date +%T)"; $H --scenario "$name" --results $R "$@" > $R/$name-console.log 2>&1; echo "    exit $? $(date +%T)"; }
 want() { [ $# -eq 0 ] && return 0; for s in "${ARGS[@]}"; do [ "$s" == "$1" ] && return 0; done; return 1; }
 ARGS=("$@"); mkdir -p $R
@@ -26,7 +26,7 @@ want S09a-single-w1         && run S09a-single-w1         --w 1 --rate 1000 --se
 want S10-initial-sync-1M    && run S10-initial-sync-1M    --seed-docs 1000000 --seconds 0
 want S11-restart            && run S11-restart            --rate 1000 --seconds 180 --warmup 20 --restart-at 60 --restart-down 10
 # needs the R4 100M index kept at C:/bench/idx/r4
-want S08b-index-100M        && run S08b-index-100M        --index-dir C:/bench/idx/r4 --keep-index --rate 1000 --seconds 300 --warmup 20
+want S08b-index-100M        && run S08b-index-100M        --index-dir ${INDEX_100M:-C:/bench/idx/r4} --keep-index --rate 1000 --seconds 300 --warmup 20
 # needs the 3-node replica set on port 27118
 want S09b-3node-majority    && run S09b-3node-majority    --mongo "mongodb://localhost:27118/?directConnection=true" --w majority --rate 1000 --seconds 300 --warmup 20
 want S09c-3node-w1          && run S09c-3node-w1          --mongo "mongodb://localhost:27118/?directConnection=true" --w 1 --rate 1000 --seconds 300 --warmup 20
