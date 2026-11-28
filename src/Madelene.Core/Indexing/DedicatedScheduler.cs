@@ -46,7 +46,16 @@ internal sealed class DedicatedScheduler : TaskScheduler, IDisposable
     private void Run()
     {
         t_owner = this;
-        foreach (var task in _queue.GetConsumingEnumerable())
+        // Not GetConsumingEnumerable: its enumerator keeps the last item in Current while it waits for the next
+        // one. A Parallel.For task references the loop body and everything the body captured (a merge's rows,
+        // ~1 KB each), so idle threads kept the last 10M-row merge (~11 GB) alive until the next build ran.
+        while (true)
+        {
+            Task? task = null;
+            if (!_queue.TryTake(out task, Timeout.Infinite))
+                return; // disposed
             TryExecuteTask(task);
+            task = null;
+        }
     }
 }
