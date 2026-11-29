@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Madelene.Indexing;
+using Xunit;
 
 namespace Madelene.Tests;
 
