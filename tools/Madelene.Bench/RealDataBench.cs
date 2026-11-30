@@ -452,8 +452,10 @@ internal static class RealDataBench
         var io0 = ResourceSampler.IoCounters();
         var gcPause0 = GC.GetTotalPauseDuration();
         var gcCount0 = GC.CollectionCount(2);
-        var probe = new ConcurrentQueue<(double AtSeconds, double Ms, int Scenario)>();
+        var probe = new ConcurrentQueue<(double AtSeconds, double Ms, int Scenario, double GcMs)>();
         using var stop = new CancellationTokenSource();
+        using var gcListener = new GcPauseListener();
+        var startUtc = DateTime.UtcNow;
         var sw = Stopwatch.StartNew();
         Thread? prober = null;
         if (o.QueryDuringCompaction)
@@ -466,12 +468,14 @@ internal static class RealDataBench
                 while (!stop.IsCancellationRequested)
                 {
                     var s = probeScenarios[i++ % probeScenarios.Length];
+                    var gc0 = GC.GetTotalPauseDuration();
                     var r = index.Search(new VectorSearchRequest
                     {
                         Index = IndexName, Path = "embedding", QueryVector = queries[rng.Next(Math.Min(100, queries.Length))],
                         Limit = 24, NumCandidates = 360, Filter = scenarios[s].Filter,
                     });
-                    probe.Enqueue((sw.Elapsed.TotalSeconds, r.Stats.ElapsedMs, s));
+                    // GC pause time (any thread's collection) while this query ran: tells a slow probe held by a GC apart from one that was not.
+                    probe.Enqueue((sw.Elapsed.TotalSeconds, r.Stats.ElapsedMs, s, (GC.GetTotalPauseDuration() - gc0).TotalMilliseconds));
                     Thread.Sleep(200);
                 }
             }) { IsBackground = true, Name = "compaction-prober" };
@@ -513,6 +517,12 @@ internal static class RealDataBench
             ["gen2Collections"] = GC.CollectionCount(2) - gcCount0,
             ["minFreeBytes"] = sampler.MinFreeBytes("compaction"),
         };
+        var longPauses = gcListener.Pauses.Where(p => p.Ms >= 100).OrderBy(p => p.StartUtc).ToList();
+        compactionNode["gcPausesOver100Ms"] = new JsonArray(longPauses.Select(p => (JsonNode)new JsonArray(
+            Math.Round((p.StartUtc - startUtc).TotalSeconds, 2), Math.Round(p.Ms, 1), p.Collections)).ToArray());
+        compactionNode["gcPausesTraced"] = gcListener.Pauses.Count;
+        foreach (var p in longPauses)
+            log($"gc pause during compaction: {(p.StartUtc - startUtc).TotalSeconds:F1} s, {p.Ms:F0} ms: {p.Collections}");
         if (o.QueryDuringCompaction)
         {
             var items = probe.ToArray();
@@ -521,7 +531,7 @@ internal static class RealDataBench
                 ["count"] = items.Length,
                 ["tenantOnly"] = Summary(items.Where(x => x.Scenario == 0).Select(x => x.Ms)),
                 ["midSource"] = Summary(items.Where(x => x.Scenario == 2).Select(x => x.Ms)),
-                ["timeline"] = new JsonArray(items.Select(x => (JsonNode)new JsonArray(Math.Round(x.AtSeconds, 1), Math.Round(x.Ms, 2), x.Scenario)).ToArray()),
+                ["timeline"] = new JsonArray(items.Select(x => (JsonNode)new JsonArray(Math.Round(x.AtSeconds, 1), Math.Round(x.Ms, 2), x.Scenario, Math.Round(x.GcMs, 1))).ToArray()),
             };
         }
 
