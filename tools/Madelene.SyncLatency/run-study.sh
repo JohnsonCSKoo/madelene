@@ -27,6 +27,7 @@ want S10-initial-sync-1M    && run S10-initial-sync-1M    --seed-docs 1000000 --
 want S11-restart            && run S11-restart            --rate 1000 --seconds 180 --warmup 20 --restart-at 60 --restart-down 10
 # needs the R4 100M index kept at C:/bench/idx/r4
 want S08b-index-100M        && run S08b-index-100M        --index-dir ${INDEX_100M:-C:/bench/idx/r4} --keep-index --rate 1000 --seconds 300 --warmup 20
+want S08c-index-100M-10kps   && run S08c-index-100M-10kps   --index-dir ${INDEX_100M:-C:/bench/idx/r4} --keep-index --rate 10000 --seconds 120 --warmup 20 --probe-every 1000
 # needs the 3-node replica set on port 27118
 want S09b-3node-majority    && run S09b-3node-majority    --mongo "mongodb://localhost:27118/?directConnection=true" --w majority --rate 1000 --seconds 300 --warmup 20
 want S09c-3node-w1          && run S09c-3node-w1          --mongo "mongodb://localhost:27118/?directConnection=true" --w 1 --rate 1000 --seconds 300 --warmup 20

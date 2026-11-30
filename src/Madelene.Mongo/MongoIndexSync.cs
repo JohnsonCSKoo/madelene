@@ -15,7 +15,10 @@ public sealed record MongoSyncOptions
 
     public int BatchSize { get; init; } = 1_000;
 
-    /// <summary>Checkpoint (make durable + store the resume token) after this many applied changes...</summary>
+    /// <summary>
+    /// Checkpoint (seal the buffer and store the resume token once it is on disk, without pausing the stream)
+    /// after this many applied changes...
+    /// </summary>
     public int CheckpointEveryChanges { get; init; } = 50_000;
 
     /// <summary>...or after this much time, whichever comes first. Idle streams still advance the token.</summary>
@@ -35,7 +38,10 @@ public sealed record MongoSyncOptions
     /// </summary>
     public Action<ChangeStreamDocument<BsonDocument>>? OnChangeApplied { get; init; }
 
-    /// <summary>Called after each checkpoint flush with the stored checkpoint (changes before it are durable).</summary>
+    /// <summary>
+    /// Called when a checkpoint is stored (changes before it are durable). Periodic checkpoints are stored in the
+    /// background, so this runs on a seal thread some time after the checkpoint was taken. Keep it cheap.
+    /// </summary>
     public Action<string>? OnCheckpoint { get; init; }
 }
 
@@ -220,9 +226,9 @@ public sealed class MongoIndexSync
 
             if (!hasBatch)
                 break;
+            ApplyBatch(cursor.Current);
             foreach (var change in cursor.Current)
             {
-                Apply(change);
                 _options.OnChangeApplied?.Invoke(change);
                 token = change.ResumeToken;
                 sinceCheckpoint++;
@@ -234,15 +240,19 @@ public sealed class MongoIndexSync
             token = cursor.GetResumeToken() ?? token;
             if (token != null && (sinceCheckpoint >= _options.CheckpointEveryChanges || DateTime.UtcNow - lastCheckpoint >= _options.CheckpointInterval))
             {
-                Index.Flush(ResumeTokenPrefix + token.ToJson());
-                _options.OnCheckpoint?.Invoke(ResumeTokenPrefix + token.ToJson());
+                // Hands the buffer to the sealers and returns; the token is stored once those rows are on disk.
+                // Waiting here (Flush) paused the stream for a whole seal build, which set the sync's p99.
+                Index.FlushInBackground(ResumeTokenPrefix + token.ToJson(), _options.OnCheckpoint);
                 sinceCheckpoint = 0;
                 lastCheckpoint = DateTime.UtcNow;
             }
         }
 
         if (token != null)
+        {
             Index.Flush(ResumeTokenPrefix + token.ToJson());
+            _options.OnCheckpoint?.Invoke(ResumeTokenPrefix + token.ToJson());
+        }
     }
 
     /// <summary>
@@ -253,7 +263,48 @@ public sealed class MongoIndexSync
     /// </summary>
     internal static BsonTimestamp StartAfter(long checkpointTimestamp) => new(checkpointTimestamp + 1);
 
-    private void Apply(ChangeStreamDocument<BsonDocument> change)
+    /// <summary>
+    /// Applies one change-stream batch in order. Runs of upserts go through <see cref="VectorIndex.UpsertMany"/> and
+    /// runs of deletes through <see cref="VectorIndex.DeleteMany"/>, which look ids up in all segments in parallel:
+    /// one row at a time, an upsert at 100 segments ran at ~7k rows/s, below the stream's rate.
+    /// </summary>
+    private void ApplyBatch(IEnumerable<ChangeStreamDocument<BsonDocument>> changes)
+    {
+        var upserts = new List<IndexDocument>();
+        var deletes = new List<string>();
+        foreach (var change in changes)
+        {
+            var (id, mapped) = Resolve(change);
+            if (mapped != null)
+            {
+                if (deletes.Count > 0)
+                {
+                    Index.DeleteMany(deletes);
+                    deletes.Clear();
+                }
+
+                upserts.Add(mapped);
+            }
+            else
+            {
+                if (upserts.Count > 0)
+                {
+                    Index.UpsertMany(upserts);
+                    upserts.Clear();
+                }
+
+                deletes.Add(id);
+            }
+        }
+
+        if (upserts.Count > 0)
+            Index.UpsertMany(upserts);
+        if (deletes.Count > 0)
+            Index.DeleteMany(deletes);
+    }
+
+    /// <summary>The change as an upsert (id and document) or a delete (id, no document).</summary>
+    private (string Id, IndexDocument? Document) Resolve(ChangeStreamDocument<BsonDocument> change)
     {
         switch (change.OperationType)
         {
@@ -264,16 +315,11 @@ public sealed class MongoIndexSync
                 var id = IdCodec.Encode(change.DocumentKey["_id"]);
                 var doc = change.FullDocument;
                 var mapped = doc != null && MatchesSyncFilter(doc) ? TryMap(doc) : null;
-                if (mapped == null)
-                    Index.Delete(id); // deleted since, filtered out, or vector removed
-                else
-                    Index.Upsert(mapped);
-                break;
+                return (id, mapped); // no document: deleted since, filtered out, or vector removed
             }
 
             case ChangeStreamOperationType.Delete:
-                Index.Delete(IdCodec.Encode(change.DocumentKey["_id"]));
-                break;
+                return (IdCodec.Encode(change.DocumentKey["_id"]), null);
             default:
                 throw new MongoSyncInvalidatedException($"Collection event '{change.OperationType}' invalidates index '{_definition.Name}'; it must be rebuilt.");
         }

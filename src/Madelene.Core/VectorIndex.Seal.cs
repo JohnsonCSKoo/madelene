@@ -4,37 +4,79 @@ using Madelene.Storage;
 namespace Madelene;
 
 /// <summary>
-/// Background seals. A full write buffer is swapped for an empty one under the write lock and handed to a sealer
-/// thread, which builds its segments while writes continue. Until its segments are published the frozen buffer
-/// stays in the index state and is searched exactly, so a seal never changes what a query can see. Deletes that
-/// hit a frozen buffer during the build mark its rows, and are carried over to the new segments when they are
-/// published. <see cref="Flush"/> waits for every pending seal before it records a checkpoint, so a checkpoint
-/// never covers rows that are only in memory.
+/// Background seals. A full write buffer is swapped for an empty one under the write lock and handed to the
+/// sealer threads, which build its segments while writes continue. Up to <see cref="MadeleneIndexOptions.SealThreads"/>
+/// buffers are built at the same time, and a build may finish before an older one. Until its segments are published
+/// a frozen buffer stays in the index state and is searched exactly, so a seal never changes what a query can see.
+/// Deletes that hit a frozen buffer during the build mark its rows, and are carried over to the new segments when
+/// they are published.
+/// <para>
+/// Checkpoints: <see cref="Flush"/> waits for every pending seal before it records its checkpoint.
+/// <see cref="FlushInBackground"/> does not wait: it tags the checkpoint with the seals queued so far and records it
+/// once all of them are published, even if newer seals finished first. Either way a stored checkpoint never covers
+/// rows that are only in memory.
+/// </para>
 /// </summary>
 public sealed partial class VectorIndex
 {
     /// <summary>
-    /// Shared by all indexes: seals are small and frequent, and must not queue behind a merge. Seals are on the
-    /// write path: if they build slower than the writer fills buffers, <see cref="MadeleneIndexOptions.MaxPendingSeals"/>
-    /// makes the writer wait for a whole build, which is the stall background seals are meant to remove. With a
-    /// quarter of the cores at normal priority, competing with other CPU work in the process, a 768-d seal ran at
-    /// ~67k rows/s, below one writer's insert rate. Half the cores, above normal priority: seals are short bursts,
-    /// so they take CPU from searches and merges only briefly.
+    /// Shared by all indexes: seals are small and frequent, and must not queue behind a merge. Half the cores, above
+    /// normal priority: seals are short bursts, so they take CPU from searches and merges only briefly. A build's one
+    /// parallel loop (encoding) runs here; the rest of a build (postings, ids, file writes) is serial, which is why
+    /// several buffers are built at once.
     /// </summary>
     private static readonly Lazy<DedicatedScheduler> s_sealScheduler =
         new(() => new DedicatedScheduler("madelene-seal", System.Math.Max(2, Environment.ProcessorCount / 2), ThreadPriority.AboveNormal));
 
-    private readonly Queue<SealJob> _sealQueue = new();
-    private Thread? _sealer;
+    /// <summary>Pending seals, oldest first. A seal leaves the list when its segments are published.</summary>
+    private readonly List<SealJob> _pendingSeals = new();
+
+    /// <summary>Background checkpoints waiting for the seals queued before them, oldest first.</summary>
+    private readonly List<PendingCheckpoint> _pendingCheckpoints = new();
+
+    private readonly List<Thread> _sealers = new();
+    private long _nextSealSeq;
     private Exception? _sealFailure;
     private DedicatedScheduler? _compactionScheduler;
 
-    private sealed record SealJob(MemTable Frozen, List<SealGroup> Groups);
+    private sealed class SealJob(long seq, MemTable frozen, List<SealGroup> groups)
+    {
+        public long Seq { get; } = seq;
+        public MemTable Frozen { get; } = frozen;
+        public List<SealGroup> Groups { get; } = groups;
+        public bool Claimed { get; set; }
+    }
 
     private sealed record SealGroup(long SegmentId, long Bucket, List<MemRow> Rows);
 
+    /// <summary>A checkpoint that becomes durable once every seal with a sequence number up to <see cref="LastSeal"/> is published.</summary>
+    private sealed record PendingCheckpoint(long LastSeal, string Checkpoint, Action<string>? OnDurable);
+
     /// <summary>
-    /// Under the write lock: hands the write buffer to the sealer once it is full (or whenever it has rows, with
+    /// Makes every write so far durable in the background and records <paramref name="checkpoint"/> once it is.
+    /// Hands the write buffer to the sealers and returns without waiting for the build (it only waits while
+    /// <see cref="MadeleneIndexOptions.MaxPendingSeals"/> seals are pending, like any write). Until the checkpoint is
+    /// stored, <see cref="Checkpoint"/> keeps its previous value, so a crash replays from there. A later checkpoint
+    /// replaces an earlier one that is still waiting only once it is durable itself; both are reported.
+    /// </summary>
+    /// <param name="onDurable">Called once the checkpoint is stored, in checkpoint order, under the index's write lock,
+    /// on a sealer thread or (if nothing was pending) on this one. Keep it cheap: writers wait while it runs. It may
+    /// read the index (search, statistics) but must not write to it. Exceptions from it are ignored.</param>
+    public void FlushInBackground(string checkpoint, Action<string>? onDurable = null)
+    {
+        ArgumentNullException.ThrowIfNull(checkpoint);
+        lock (_writeLock)
+        {
+            ThrowIfDisposed();
+            if (_state.Active.LiveCount > 0)
+                SealLocked(force: true);
+            _pendingCheckpoints.Add(new PendingCheckpoint(_nextSealSeq - 1, checkpoint, onDurable));
+            StoreDurableCheckpointsLocked();
+        }
+    }
+
+    /// <summary>
+    /// Under the write lock: hands the write buffer to the sealers once it is full (or whenever it has rows, with
     /// <paramref name="force"/>). Waits, releasing the lock, while <see cref="MadeleneIndexOptions.MaxPendingSeals"/>
     /// seals are pending.
     /// </summary>
@@ -54,11 +96,15 @@ public sealed partial class VectorIndex
             .OrderBy(g => g.Key)
             .Select(g => new SealGroup(_manifest.NextSegmentId++, g.Key, g.ToList()))
             .ToList();
-        _sealQueue.Enqueue(new SealJob(frozen, groups));
-        if (_sealer == null)
+        _pendingSeals.Add(new SealJob(_nextSealSeq++, frozen, groups));
+        // Start another sealer while there are more unclaimed seals than idle sealers (sealers only exit on Dispose).
+        var unclaimed = _pendingSeals.Count(j => !j.Claimed);
+        var idle = _sealers.Count - _pendingSeals.Count(j => j.Claimed);
+        if (_sealers.Count < System.Math.Max(1, Definition.Options.SealThreads) && unclaimed > idle)
         {
-            _sealer = new Thread(SealerLoop) { IsBackground = true, Name = $"madelene-sealer-{Definition.Name}" };
-            _sealer.Start();
+            var thread = new Thread(SealerLoop) { IsBackground = true, Name = $"madelene-sealer-{Definition.Name}-{_sealers.Count}" };
+            _sealers.Add(thread);
+            thread.Start();
         }
 
         Monitor.PulseAll(_writeLock);
@@ -70,7 +116,7 @@ public sealed partial class VectorIndex
         {
             ThrowIfDisposed();
             ThrowIfSealFailedLocked();
-            if (_sealQueue.Count < Definition.Options.MaxPendingSeals)
+            if (_pendingSeals.Count < Definition.Options.MaxPendingSeals)
                 return;
             Monitor.Wait(_writeLock);
         }
@@ -83,13 +129,47 @@ public sealed partial class VectorIndex
         {
             ThrowIfDisposed();
             ThrowIfSealFailedLocked();
-            if (_sealQueue.Count == 0)
+            if (_pendingSeals.Count == 0)
                 return;
             Monitor.Wait(_writeLock);
         }
     }
 
-    /// <summary>Reports a failed background build once to a writer; the sealer then retries it.</summary>
+    /// <summary>
+    /// Under the write lock: persists the state with the newest background checkpoint whose seals are all published
+    /// (or with no new checkpoint if there is none), then reports each newly durable checkpoint, oldest first.
+    /// Reporting under the lock keeps the reports in order and makes them happen before <see cref="Flush"/> returns.
+    /// </summary>
+    private void StoreDurableCheckpointsLocked(bool persistAnyway = false)
+    {
+        var oldestPending = _pendingSeals.Count == 0 ? long.MaxValue : _pendingSeals.Min(j => j.Seq);
+        var count = 0;
+        while (count < _pendingCheckpoints.Count && _pendingCheckpoints[count].LastSeal < oldestPending)
+            count++;
+        if (count == 0)
+        {
+            if (persistAnyway)
+                PersistLocked(checkpoint: null);
+            return;
+        }
+
+        var durable = _pendingCheckpoints.GetRange(0, count);
+        _pendingCheckpoints.RemoveRange(0, count);
+        PersistLocked(durable[^1].Checkpoint);
+        foreach (var cp in durable)
+        {
+            try
+            {
+                cp.OnDurable?.Invoke(cp.Checkpoint);
+            }
+            catch (Exception)
+            {
+                // A host callback must not stop the sealers (it runs on their thread); the checkpoint is stored.
+            }
+        }
+    }
+
+    /// <summary>Reports a failed background build once to a writer; the sealers then retry it.</summary>
     private void ThrowIfSealFailedLocked()
     {
         var failure = _sealFailure;
@@ -102,18 +182,35 @@ public sealed partial class VectorIndex
             "The rows are still buffered and searchable, no checkpoint covers them, and the build will be retried.", failure);
     }
 
+    private SealJob? NextUnclaimedLocked()
+    {
+        foreach (var job in _pendingSeals)
+        {
+            if (!job.Claimed)
+                return job;
+        }
+
+        return null;
+    }
+
     private void SealerLoop()
     {
         while (true)
         {
-            SealJob job;
+            SealJob? job;
             lock (_writeLock)
             {
-                while (!_disposed && (_sealQueue.Count == 0 || _sealFailure != null))
+                while (true)
+                {
+                    if (_disposed)
+                        return;
+                    job = _sealFailure == null ? NextUnclaimedLocked() : null;
+                    if (job != null)
+                        break;
                     Monitor.Wait(_writeLock);
-                if (_disposed)
-                    return;
-                job = _sealQueue.Peek();
+                }
+
+                job.Claimed = true;
             }
 
             var created = new List<Segment>();
@@ -133,6 +230,7 @@ public sealed partial class VectorIndex
                     seg.Retire(deleteFiles: true);
                 lock (_writeLock)
                 {
+                    job.Claimed = false;
                     _sealFailure = ex;
                     Monitor.PulseAll(_writeLock);
                 }
@@ -168,11 +266,22 @@ public sealed partial class VectorIndex
                     Segments = [.. current.Segments, .. created],
                     Frozen = current.Frozen.Where(f => !ReferenceEquals(f, job.Frozen)).ToArray(),
                 };
-                PersistLocked(checkpoint: null);
-                _sealQueue.Dequeue();
+                _pendingSeals.Remove(job);
+                StoreDurableCheckpointsLocked(persistAnyway: true);
                 Monitor.PulseAll(_writeLock);
             }
         }
+    }
+
+    private void JoinSealers()
+    {
+        Thread[] sealers;
+        lock (_writeLock)
+            sealers = _sealers.ToArray();
+        // A build in progress finishes and is discarded; buffered rows are not durable anyway (the host replays
+        // from the checkpoint, which never covers unsealed rows).
+        foreach (var t in sealers)
+            t.Join();
     }
 
     /// <summary>Merges run their parallel loops on this index's own threads, at below-normal priority.</summary>

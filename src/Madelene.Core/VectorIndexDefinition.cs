@@ -73,6 +73,13 @@ public sealed record MadeleneIndexOptions
     /// </summary>
     public int MaxPendingSeals { get; init; } = 2;
 
+    /// <summary>
+    /// Pending seals built at the same time. One build runs at ~100k rows/s on 768-d vectors, mostly serial work
+    /// (postings, ids, file writes), which capped one writer's ingest and made it wait at
+    /// <see cref="MaxPendingSeals"/>. Values above <see cref="MaxPendingSeals"/> have no effect.
+    /// </summary>
+    public int SealThreads { get; init; } = 2;
+
     /// <summary>Compaction merges a bucket once it has this many segments.</summary>
     public int MergeFactor { get; init; } = 4;
 
@@ -120,7 +127,7 @@ public sealed record VectorIndexDefinition
         ArgumentException.ThrowIfNullOrWhiteSpace(VectorPath);
         if (Dimensions is < 8 or > 8192)
             throw new ArgumentOutOfRangeException(nameof(Dimensions), Dimensions, "numDimensions must be between 8 and 8192.");
-        if (Options.SealRows < 1 || Options.IvfMinRows < 2 || Options.MergeFactor < 2 || Options.MaxPendingSeals < 1
+        if (Options.SealRows < 1 || Options.IvfMinRows < 2 || Options.MergeFactor < 2 || Options.MaxPendingSeals < 1 || Options.SealThreads < 1
             || Options.CompactionThreads < 0 || Options.FlatScanFraction is < 0 or > 1)
             throw new ArgumentException("Invalid index options.");
     }
@@ -178,6 +185,7 @@ public sealed record VectorIndexDefinition
                 FlatScanFraction = m["flatScanFraction"]?.GetValue<double>() ?? options.FlatScanFraction,
                 CompactionThreads = m["compactionThreads"]?.GetValue<int>() ?? options.CompactionThreads,
                 MaxPendingSeals = m["maxPendingSeals"]?.GetValue<int>() ?? options.MaxPendingSeals,
+                SealThreads = m["sealThreads"]?.GetValue<int>() ?? options.SealThreads,
                 MinRescorePool = m["minRescorePool"]?.GetValue<int>() ?? options.MinRescorePool,
                 RescorePoolFraction = m["rescorePoolFraction"]?.GetValue<double>() ?? options.RescorePoolFraction,
                 RescorePoolPerLimit = m["rescorePoolPerLimit"]?.GetValue<int>() ?? options.RescorePoolPerLimit,
@@ -235,6 +243,7 @@ public sealed record VectorIndexDefinition
                 ["flatScanFraction"] = Options.FlatScanFraction,
                 ["compactionThreads"] = Options.CompactionThreads,
                 ["maxPendingSeals"] = Options.MaxPendingSeals,
+                ["sealThreads"] = Options.SealThreads,
                 ["minRescorePool"] = Options.MinRescorePool,
                 ["rescorePoolFraction"] = Options.RescorePoolFraction,
                 ["rescorePoolPerLimit"] = Options.RescorePoolPerLimit,
