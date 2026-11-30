@@ -89,8 +89,10 @@ if (o.PrefillRows > 0)
     summary["prefill"] = JsonSerializer.SerializeToNode(idx.GetStatistics());
 }
 
-// An index that already holds rows (prefill or an existing benchmark index) starts tailing from now.
-if (engine.TryGetIndex("bench", out var pre) && pre.Checkpoint is { } cp && !cp.StartsWith("ts:", StringComparison.Ordinal) && !cp.StartsWith("rt:", StringComparison.Ordinal))
+// An index that already holds rows (prefill or an existing benchmark index) starts tailing from now. That includes
+// a kept index whose checkpoint is a resume token from an earlier scenario: the collection was dropped above, so
+// resuming from that token would replay the drop and rebuild the whole index.
+if (engine.TryGetIndex("bench", out var pre) && pre.Checkpoint != null)
 {
     var ts = await OperationTime(db);
     pre.Flush("ts:" + ts.Value.ToString(CultureInfo.InvariantCulture));
