@@ -1,8 +1,66 @@
 # Changelog
 
 How Madelene got here, iteration by iteration: what changed, why, and what was measured. Benchmarks are on
-synthetic CLIP-like data on one 24-core desktop with 64 GB RAM and NVMe unless noted. Reports are in
-`bench-results/` and [docs/benchmarks/](docs/benchmarks/README.md).
+synthetic CLIP-like data on one 24-core desktop with 64 GB RAM and NVMe unless noted (the latest entry uses real
+embeddings). Reports are in `bench-results/` and [docs/benchmarks/](docs/benchmarks/README.md).
+
+## Unreleased: fixes from the real-data benchmarks
+
+The first benchmarks on real embeddings (DataComp CLIP vectors from 12.8M to 1.0B, BigANN DEEP and Text-to-Image
+at 100M) and a MongoDB write → searchable study found compaction stalling everything else in the process,
+seals stalling the writer, low recall for text queries on IVF segments, and three sync bugs. Report:
+[docs/benchmarks/real-data.md](docs/benchmarks/real-data.md); raw results in `bench-results/real-data/`.
+
+* **Compaction on its own threads.** Merges ran their parallel loops on the shared .NET thread pool, so searches
+  and the sync's async I/O queued behind them: query p99 8.7 s with 1M-row merges and 60 s with 10M-row merges,
+  sync stalls up to 80 s. Builds now run on a dedicated below-normal-priority scheduler (`compactionThreads`,
+  default all cores, which merges as fast as the shared pool did). Idle compaction threads no longer keep the last
+  merge's rows alive (~11 GB at 10M rows).
+* **Background seals.** A full buffer is frozen (still searched exactly) and built by sealer threads while the
+  writer continues; deletes that hit it are carried over. `sealThreads` (default 2) builds buffers in parallel,
+  `maxPendingSeals` (default 2) bounds the queue. A failed build is reported once and retried.
+* **Write buffer in append-only chunks.** Searches scan a snapshot without holding the lock, so writes never wait
+  for a scan.
+* **`FlushInBackground(checkpoint, onDurable)`.** Seals and returns; the checkpoint is stored once every seal
+  queued before it is published. `Flush` now waits for pending seals.
+* **`UpsertMany` and new `DeleteMany`** look ids up across segments in parallel per batch: 105k rows/s against
+  7.2k for single upserts across 100 segments.
+* **`flatScanFraction`** (default 0.05): scan a segment's matching rows whole when the filter matches at most
+  this fraction of it, instead of probing IVF lists that hold few of its rows. Recall on 10M-row segments for a
+  2.9 % filter 0.837 → 0.951.
+* **`probeFraction` default 0.03 → 0.1.** Unfiltered recall@24 for text queries at 100M 0.554 → 0.724 at the same
+  latency; 0.3 reaches 0.847.
+* **The post-compaction GC** runs once per `Compact()` call, not once per merged bucket.
+* **MongoDB sync.** Each change-stream batch is applied as runs of `UpsertMany` / `DeleteMany`; periodic
+  checkpoints use `FlushInBackground`, so the stream keeps applying while the seal builds (`OnCheckpoint` now
+  fires when the checkpoint is stored). Fixed: oplog rollover (error 136) stopped the sync instead of resyncing;
+  a timestamp checkpoint resumed at its time instead of after it, which replayed a collection drop in a loop;
+  `GetStatistics` threw when a segment was deleted while it read sizes. New `OnChangeApplied` hook.
+* Tools: `Madelene.Bench real` (sharded real datasets, ground truth while streaming, queries during compaction,
+  option sweeps, mutations, GC pause and thread-pool recording), `tools/datasets/` (shard fetcher, report
+  scripts) and `tools/Madelene.SyncLatency` (write → searchable latency, 20+ scenarios).
+* 13 new tests (58 in total): background seals keep every row searchable and durable, deletes and upserts that
+  hit a pending seal are carried over, background checkpoints wait for every earlier seal (four concurrent
+  sealers) and never pass a failed one, `UpsertMany` / `DeleteMany` against one-by-one calls, `flatScanFraction`
+  routing, idle scheduler threads release their last work, and the sync's rollover resync, timestamp resume and
+  start right after a drop.
+
+Measured against 0.2.0-alpha.1 on the same machine and data:
+
+| | 0.2.0-alpha.1 | Now |
+|---|---|---|
+| Query p99 / max during compaction, 10M-row buckets | 60 s / 66 s | 108 ms / 1.5 s |
+| MongoDB sync, commit → visible max during a compaction | 80 s | 0.5 s |
+| Sync p99 at 10k writes/s, with searches | 1,832 ms | 62 ms |
+| Insert rate, one writer (768-d) | 80–82k rows/s | 149k rows/s |
+| Inserts over 1 s, 20M rows | 81 | 2 |
+| Recall@24 unfiltered / last 20 % of time, 100M text queries | 0.554 / 0.652 | 0.724 / 0.814 |
+| Recall@24 busiest source / OR + NOT, 10M-row segments | 0.837 / 0.807 | 0.951 / 0.934 |
+| Compaction time, 100M | 70.3 min | 75.9 min |
+| QPS at 16 clients, 100M | 54.2 | 52.3 |
+
+Open: with parallel seals the GC kept up to 31 GB committed during a 10M-row merge in two of three runs (19–21 GB
+before), and the forced GC at the end of `Compact()` pauses every thread for 1.5–2.2 s after a 10M-row merge.
 
 ## 0.2.0: query cost that doesn't grow with segments, and memory that goes back after compaction
 

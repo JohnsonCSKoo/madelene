@@ -1,0 +1,121 @@
+{
+  "scenario": "S05b-deletes-1kps",
+  "options": {
+    "Scenario": "S05b-deletes-1kps",
+    "Mongo": "mongodb://localhost:27117/?directConnection=true",
+    "WriteConcern": "majority",
+    "Op": "delete",
+    "Rate": 1000,
+    "Writers": 8,
+    "Seconds": 240,
+    "Warmup": 20,
+    "BurstEvery": 0,
+    "BurstSize": 0,
+    "ProbeEvery": 100,
+    "PrefillRows": 0,
+    "PrefillDays": 13,
+    "PrefillToday": false,
+    "PrefillCompact": false,
+    "SeedDocs": 300000,
+    "CompactAt": -1,
+    "RestartAt": -1,
+    "RestartDown": 10,
+    "SealRows": 250000,
+    "KeepIndex": false,
+    "PoolSize": 500000,
+    "IndexDir": "C:\\bench\\idx\\sync",
+    "VectorsDir": "C:\\bench\\cache\\datacomp-small",
+    "Results": "C:/bench/results/mongo-sync/raw"
+  },
+  "clockOffsetMs": -0.6145,
+  "seedDocsPerSecond": 80037.359304994,
+  "initialSync": {
+    "docs": 300000,
+    "seconds": 7.6301689,
+    "docsPerSecond": 39317.60933889681,
+    "index": {
+      "Segments": 2,
+      "IvfSegments": 0,
+      "SegmentRows": 300000,
+      "LiveSegmentRows": 299975,
+      "BufferedRows": 25,
+      "DiskBytes": 277829195,
+      "Checkpoint": "ts:7712808498135826646"
+    }
+  },
+  "ops": 239997,
+  "opsPerSecond": 999.9869225075522,
+  "measured": 219998,
+  "writeErrors": 0,
+  "catchUpSecondsAfterWriterStopped": 0.0100151,
+  "neverVisible": 0,
+  "commitToVisibleMs": {
+    "count": 219998,
+    "mean": 1.964,
+    "p50": 1.88,
+    "p95": 3.21,
+    "p99": 4.067,
+    "p999": 9.266,
+    "max": 76.6,
+    "min": -0.471
+  },
+  "writeToVisibleMs": {
+    "count": 219998,
+    "mean": 2.421,
+    "p50": 2.329,
+    "p95": 3.475,
+    "p99": 4.382,
+    "p999": 11.53,
+    "max": 77.498,
+    "min": 1.431
+  },
+  "writeToAckMs": {
+    "count": 219998,
+    "mean": 2.303,
+    "p50": 2.227,
+    "p95": 3.367,
+    "p99": 4.235,
+    "p999": 10.254,
+    "max": 40.735,
+    "min": 1.352
+  },
+  "ackToVisibleMs": {
+    "count": 219998,
+    "mean": 0.118,
+    "p50": 0.096,
+    "p95": 0.214,
+    "p99": 0.325,
+    "p999": 1.028,
+    "max": 75.601,
+    "min": -0.512
+  },
+  "writeToSearchableMs": {
+    "count": 0
+  },
+  "visibleToSearchableMs": {
+    "count": 0
+  },
+  "writeToDurableMs": {
+    "count": 219998,
+    "mean": 14747.111,
+    "p50": 14580.236,
+    "p95": 28722.855,
+    "p99": 29862.691,
+    "p999": 30704.215,
+    "max": 30922.584,
+    "min": 7.596
+  },
+  "checkpoints": 9,
+  "events": [
+    "28.6s segments 2 -\u003E 3"
+  ],
+  "finalIndex": {
+    "Segments": 3,
+    "IvfSegments": 0,
+    "SegmentRows": 300059,
+    "LiveSegmentRows": 60003,
+    "BufferedRows": 0,
+    "DiskBytes": 277929360,
+    "Checkpoint": "rt:{ \u0022_data\u0022 : \u0022826B096786000000012B0429296E1404\u0022 }"
+  }
+}

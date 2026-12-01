@@ -124,7 +124,11 @@ Per vector at d = 768 with 18 tokens, measured on a 1M-row IVF segment of the 10
 | time | 8 | time filters |
 | **total** | **~952** | ≈ 2.9 TB for 3B vectors, 0.95 TB for 1B |
 
-The int8 copy is 81 % of the disk, and it's the part a query barely touches, so it can sit on SSD while the codes
+On real data (DataComp CLIP vectors, 9-digit numeric ids, fewer tags per row) the 100M index measured 924 B per
+vector: int8 + scale 772, code + factor 100, ids, id hash and bloom ~30, postings ~8, time 8, IVF centroids ~6.
+The id part grows with the id: a 24-character ObjectId string adds ~16 B.
+
+The int8 copy is 81–84 % of the disk, and it's the part a query barely touches, so it can sit on SSD while the codes
 stay in the page cache.
 
 ## 6. Vector encoding
@@ -154,15 +158,17 @@ compactions never change its answer midway.
 4. **Size the pool**: the number of 1-bit candidates to rescore is `max(numCandidates, minRescorePool,
    rescorePoolFraction × matched rows)`, capped at `max(10,000, rescorePoolPerLimit × limit)`.
 5. **Plan**:
-   * Exact queries, single-list segments and segments where at most `exactScanThreshold` rows match are scanned
-     whole (only the matching rows are scored).
+   * Exact queries, single-list segments and segments where at most `exactScanThreshold` rows, or at most
+     `flatScanFraction` (5 %) of the rows, match are scanned whole (only the matching rows are scored). The
+     fraction matters for large segments: the IVF lists nearest the query hold few of a selective filter's rows,
+     so probing them scored too few matching rows (recall 0.84 → 0.95 on 10M-row segments of real data).
    * The other segments share **one probe budget**. The query's similarity to every centroid is computed (per
      segment, in parallel), each segment's lists are sorted best first, and a heap merges them across segments.
      Lists are taken best first until they hold `probeCandidateFactor × pool` matching rows (exact counts from
      the row bitset) and at least the floor of `probeFraction × mean lists per segment × √(IVF segments)` lists.
 6. **Scan codes** for the chosen rows in parallel across cores, keeping the best `pool` estimates.
 7. **Rescore** the pool with int8 vectors.
-8. **Merge** with an exact scan of the in-memory write buffer, drop duplicate ids (the buffer copy is newer and
+8. **Merge** with an exact scan of the in-memory write buffer and of buffers waiting to be sealed, drop duplicate ids (the buffer copy is newer and
    wins), return the top `limit` with score `(1 + similarity) / 2`, MongoDB's normalization.
 
 ### Why one shared probe budget
@@ -187,14 +193,24 @@ can fall back to MongoDB: null equality, `$exists`, `$regex`, whole-array equali
   write buffer. Readers de-duplicate the brief window where both are visible (the buffer copy wins).
 * **Insert**: the same without the per-segment lookup, for ids known to be new (the MongoDB backfill uses it).
   The lookup costs one bloom probe per segment, which matters once there are hundreds of segments.
-* **Seal**: when the buffer reaches `sealRows` (or on `Flush`), its rows are grouped by time bucket and each
-  group becomes a segment, built under a temporary directory name, fsynced, then renamed.
+* **UpsertMany / DeleteMany**: the same results as one call per row, but a batch's ids are looked up in every
+  segment in parallel (105k rows/s against 7.2k for single upserts across 100 segments).
+* **Buffer**: rows live in append-only chunks. A search scans a snapshot of them without holding the write
+  lock, so writes never wait for a scan.
+* **Seal**: when the buffer reaches `sealRows` (or on `Flush`), it is frozen and queued, and a new buffer takes
+  the writes. Up to `sealThreads` sealer threads (above-normal priority) build queued buffers at the same time:
+  rows are grouped by time bucket and each group becomes a segment, built under a temporary directory name,
+  fsynced, then renamed. A frozen buffer is still searched exactly until its segments are published, and deletes
+  that hit it are carried over. The writer waits only when `maxPendingSeals` buffers are queued. One build runs
+  at ~100k rows/s at 768-d, mostly serial work, so two sealers let one writer insert ~150k rows/s.
 * **Compaction** merges a bucket once it has `mergeFactor` segments, or rewrites a segment with more than
   `tombstoneRewriteRatio` deleted rows. It reads the live rows as int8 vectors (about 1 KB per row in memory, not
   3 KB of floats) and builds outside the write lock, decoding each row into per-thread buffers; only the k-means
-  sample is held as floats. Under the lock it re-applies deletes that happened meanwhile and swaps the segments.
-  Merged segments past `ivfMinRows` get an IVF layer. After each merge a compacting GC returns the merge's memory
-  to the OS (see [Memory](#11-memory)).
+  sample is held as floats. Builds run on a dedicated scheduler (`compactionThreads`, all cores by default) at
+  below-normal priority, not on the shared .NET thread pool: when they shared it, searches and the MongoDB sync
+  queued behind the merge for seconds to minutes. Under the lock it re-applies deletes that happened meanwhile and swaps the segments.
+  Merged segments past `ivfMinRows` get an IVF layer. At the end of each `Compact()` call a compacting GC returns
+  the merges' memory to the OS (see [Memory](#11-memory)).
 * **Retention**: `DeleteOlderThan` drops whole segments whose newest row is older than the cutoff, without
   reading them, and tombstones the old rows of straddling segments.
 
@@ -207,11 +223,14 @@ Lifecycle of a row: write buffer (float32, searchable at once) → sealed segmen
 * **No write-ahead log.** The host's change feed is the log. After a restart the host replays from
   `VectorIndex.Checkpoint`; every operation is idempotent (upsert by id, delete by id), so replaying more than
   necessary is harmless. Writes after the last flush are lost on a crash and come back with the replay.
-* **Flush(checkpoint)**: seal, write new tombstone generations, write the manifest with the host's checkpoint,
+* **Flush(checkpoint)**: seal, wait for every queued seal, write new tombstone generations, write the manifest with the host's checkpoint,
   then delete superseded tombstone files. The previous generation stays on disk until the manifest that stops
   referencing it is durable. Every segment, tombstone and manifest file is fsynced before it is renamed into
-  place. If a seal fails (e.g. disk full) the buffer is restored, so a later checkpoint can never skip rows that
-  were not written.
+  place. If a seal fails (e.g. disk full) its buffer stays queued and searchable, the failure is reported once and
+  the build is retried, so a later checkpoint can never skip rows that were not written.
+* **FlushInBackground(checkpoint)**: queue the seal and return. The checkpoint is stored once every seal queued
+  before it is published, even when a newer seal finishes first, so a stored checkpoint never covers rows that
+  are only in memory (tested with four concurrent sealers).
 * Unreferenced segment directories and tombstone files are garbage-collected at open.
 * Each index instance has its own directory, so dropping and re-creating an index never touches files that an
   in-flight query or compaction still has memory mapped (Windows can neither delete nor rename them). A drop
@@ -229,9 +248,13 @@ Lifecycle of a row: write buffer (float32, searchable at once) → sealed segmen
    `Insert`, flush with `ts:<operationTime>` as the checkpoint.
 2. Tail a change stream (`fullDocument: updateLookup`, projected) from the checkpoint. Inserts, updates and
    replaces become upserts (or deletes when the document no longer matches `Match` or lost its vector); deletes
-   become deletes. Every N changes or T seconds, flush with the resume token. Empty batches still advance the
+   become deletes. Each batch is applied as runs of `UpsertMany` / `DeleteMany`, in order. Every N changes or T
+   seconds, store a checkpoint with the resume token through `FlushInBackground`, so the stream keeps applying
+   while the seal builds (p99 commit → visible at 10k writes/s went from ~400 ms to 34–62 ms). A timestamp
+   checkpoint resumes after its time, not at it. Empty batches still advance the
    token, so idle collections don't fall off the oplog.
-3. If the checkpoint is no longer in the oplog (errors 286/280), or the collection is dropped or renamed, and
+3. If the checkpoint is no longer in the oplog (errors 286/280, or 136 when the oplog rolls over under the
+   cursor), or the collection is dropped or renamed, and
    `AutoResync` is on, drop and rebuild the index (at most 3 times in a row, so an oplog window shorter than a
    full scan fails loudly instead of looping). An interrupted backfill (segments but no checkpoint) restarts
    from an empty index.
@@ -249,7 +272,7 @@ after the first stage run unchanged.
 | 1-bit codes + factors | 100 B/vector | yes (page cache) |
 | int8 vectors, ids, postings, time | ~850 B/vector | yes (page cache) |
 | Centroids, term dictionaries, tombstones, segment metadata | ~7–10 B/vector | no (managed heap) |
-| Write buffer | `sealRows` × 3 KB at 768-d (0.75 GB at the default) | no |
+| Write buffer and buffers waiting to be sealed | (1 + `maxPendingSeals`) × `sealRows` × 3 KB at 768-d (2.25 GB at the defaults) | no |
 | A running merge | ~1 KB per merged row + the k-means sample (≤ 500k rows × 3 KB) | released after the merge |
 
 At 3B vectors the non-evictable part is ~21–30 GB, inside the 43 B/vector budget. Everything else is page cache:
@@ -259,13 +282,19 @@ the more of the codes it holds, the faster unfiltered queries are.
 drops it all at the end, so a process that compacts once a day would hold that memory permanently: in a 10M
 benchmark under a 24 GB container limit, a process held ~11 GB of anonymous memory after its daily compactions
 while its live heap was 0.14 GB. Since 0.2, compaction keeps rows as int8 instead of floats (about a third of the
-memory per row) and, after each merge, runs a blocking, compacting, aggressive collection that decommits the
-free memory (`releaseMemoryAfterCompaction`, on by default). The live heap is small at that point, so the pause
-is short. Measurements are in [Performance](#12-performance).
+memory per row) and, at the end of each `Compact()` call, runs a blocking, compacting, aggressive collection that
+decommits the free memory (`releaseMemoryAfterCompaction`, on by default). It stops every thread while it runs:
+1.5–2.2 s after a 10M-row merge (with 1M-row merges the slowest query during compaction was 0.4 s). Hosts that need a low tail latency can turn it
+off. Measurements are in [Performance](#12-performance).
 
 ## 12. Performance
 
-All numbers are on synthetic CLIP-like data: 1,000 clusters around a shared direction, with "text" queries
+This section is the synthetic benchmark, measured on 0.2.0-alpha.1 (`probeFraction` 0.03, seals on the writer's
+thread). Real-data results, up to 1B vectors and with the current defaults, are in
+[benchmarks/real-data.md](benchmarks/real-data.md). They differ most for broad filters: text queries against
+image vectors reach 0.72–0.81 recall@24 on IVF segments at 100M, where the synthetic data gives 0.95–0.98.
+
+All numbers below are on synthetic CLIP-like data: 1,000 clusters around a shared direction, with "text" queries
 shifted by a modality gap so the best matches have low cosine and thin margins. One tenant, 200 sources (Zipf),
 18 tokens per row from a 500-word vocabulary. 768-d, limit 24 / `numCandidates` 360 unless noted. Recall is
 against exact float32 search over the rows that match the filter. Machine: 24-core Windows 11 desktop, 64 GB RAM,
@@ -329,7 +358,9 @@ B/vector.
 
 ### What this means at 1B
 
-Projected from the 100M measurements, not measured:
+Projected from the synthetic 100M measurements (with `probeFraction` 0.03). The real 1B run is in
+[benchmarks/real-data.md](benchmarks/real-data.md#10b-baseline-only): 287 ms unfiltered p50, disk-bound with the
+index at 14× the RAM.
 
 * The scan no longer grows linearly with segments. Lists are taken until 8 × the pool of matching rows is
   reached, with a floor of 3 % × 2,000 × √segments lists: 600 lists at 100 segments (568k rows scored for an
@@ -380,11 +411,15 @@ operator), BM25 full-text search and hybrid rank fusion; its measurements are in
 
 ## 14. Known gaps
 
-* Upserts check every segment's bloom filter; at thousands of segments that dominates ingest. Inserts known to
-  be new (`Insert`) skip it. A next step is a per-bucket id range filter, or coupling checkpoints to seals so
+* Upserts check every segment's bloom filter; at thousands of segments that dominates ingest. `UpsertMany`
+  spreads the checks across cores, and inserts known to be new (`Insert`) skip them. A next step is a per-bucket id range filter, or coupling checkpoints to seals so
   change-stream inserts can always use `Insert`.
-* Seals and compactions run on the writer thread / caller thread and block writes while a segment is built
-  (seconds per 250k rows). A background builder is the next step.
+* IVF centroids are trained on the stored vectors. Queries from another modality (CLIP text against image
+  vectors) find fewer of their neighbours in the nearest lists: 0.72 unfiltered recall@24 at 100M with the
+  default `probeFraction` 0.1, 0.85 with 0.3. Training on a mix of stored and query vectors, or adapting the
+  probe count per query, are the next steps.
+* With 10M-row buckets the writer still waits up to ~2 s when both sealers are busy, and the GC kept up to
+  10 GB more memory committed during a merge in two of three runs with parallel seals (cause not established).
 * Compaction rewrites a whole bucket when updates touch it. With updates spread over every day (vectors or
   tags changed in place), every bucket is rewritten daily. Local list splits (as in SPFresh) would cut that.
 * Merges re-encode from int8 vectors (no float32 copy is kept); quality loss is small but compounds if a row is
@@ -405,5 +440,5 @@ operator), BM25 full-text search and hybrid rank fusion; its measurements are in
   lower and upper bound per element (each bound is evaluated per MongoDB semantics).
 * Euclidean similarity is not supported (cosine and dotProduct are).
 * Single process; no replication. The index is derived, so recovery is a rebuild from MongoDB.
-* Benchmarks are synthetic. Recall on real CLIP text-to-image queries must be measured with the bench's `.npy`
-  input before relying on the defaults.
+* The real-data benchmarks ran on one machine. The 1B run predates the fixes for compaction stalls and
+  selective filters on large segments, and has not been repeated.

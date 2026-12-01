@@ -117,17 +117,21 @@ All are optional. The defaults target 768-d CLIP-like embeddings on NVMe.
 | `timeField` | none | Time path for buckets and retention. |
 | `bucket` | `1.00:00:00` | Width of a time bucket (`d.hh:mm:ss`). Aim for tens to hundreds of buckets across the data you keep. |
 | `sealRows` | 250,000 | Rows held in the in-memory write buffer before they are sealed into a segment. Bounds the buffer's RAM (3 KB per row at 768-d). |
+| `maxPendingSeals` | 2 | Full buffers waiting to be built into segments in the background. A writer that would exceed it waits for the oldest seal. Pending buffers stay searchable (exactly). |
+| `sealThreads` | 2 | Pending buffers built at the same time. One build runs at ~100k rows/s at 768-d. Values above `maxPendingSeals` have no effect. |
 | `ivfMinRows` | 1,000,000 | Segments at least this large get an IVF layer; smaller ones are scanned flat. |
 | `ivfListsPerSqrtRow` | 2 | IVF lists per segment = this × √rows (2,000 lists for 1M rows). |
-| `probeFraction` | 0.03 | Floor on the IVF lists probed per query: this × mean lists per segment × √(IVF segments searched). |
+| `probeFraction` | 0.1 | Floor on the IVF lists probed per query: this × mean lists per segment × √(IVF segments searched). Use 0.3 for text queries against image vectors (see [Tune it](#9-tune-it)). |
 | `probeCandidateFactor` | 8 | Lists are probed, best first across all searched segments, until they hold this × the rescore pool matching rows. |
 | `exactScanThreshold` | 100,000 | A segment with at most this many rows matching the filter is scanned whole instead of probed. |
-| `minRescorePool` | 1,000 | Floor on the 1-bit candidate pool that is rescored with int8 vectors. |
+| `flatScanFraction` | 0.05 | A segment where the filter matches at most this fraction of the rows is also scanned whole: the nearest IVF lists hold few of a selective filter's rows. 0 turns it off. |
+| `minRescorePool` | 1,000 | Floor on the 1-bit candidate pool that is rescored with int8 vectors, so `numCandidates` below 1,000 has no effect. Following `numCandidates` below it cost up to 4 recall points on real data and saved under 1 ms. |
 | `rescorePoolFraction` | 0.001 | The pool is also raised to this fraction of the matching rows. |
 | `rescorePoolPerLimit` | 64 | The pool is capped at 10,000 or this × `limit`, whichever is larger. |
 | `mergeFactor` | 4 | Compaction merges a bucket once it has this many segments. |
 | `tombstoneRewriteRatio` | 0.2 | Compaction rewrites a segment once this fraction of its rows is deleted. |
-| `releaseMemoryAfterCompaction` | true | After each merge, run a compacting GC that returns the merge's memory to the OS. |
+| `compactionThreads` | 0 (all cores) | Threads that build merged segments. They run on their own scheduler at below-normal priority, not the shared thread pool, so queries and the host's async work keep running during a merge. |
+| `releaseMemoryAfterCompaction` | true | At the end of each `Compact()` call, run a compacting GC that returns the merges' memory to the OS. It stops every thread while it runs: 1.5–2.2 s after a 10M-row merge. Turn it off where tail latency matters more than memory. |
 | `rotationSeed` | fixed | Seed of the random rotation used by the 1-bit codes. Only read at creation. |
 
 The definition (with all options) is stored in the index's `index.json`. Options are read when the index opens.
@@ -153,9 +157,11 @@ index.Flush(checkpoint: "my-feed-position");          // durable from here
 |---|---|
 | `Upsert(doc)` | Insert or replace by id. Tombstones any older copy in sealed segments. |
 | `Insert(doc)` | For ids you know are new (a backfill into an empty index). Skips the per-segment id lookup that `Upsert` pays, which grows with the number of segments. |
-| `UpsertMany(docs)` | `Upsert` in a loop. |
+| `UpsertMany(docs)` | The same result as `Upsert` for each, but a batch's per-segment id lookups run in parallel: 105k rows/s against 7.2k for single upserts across 100 segments. |
+| `DeleteMany(ids)` | Batched `Delete`, with the same parallel lookup. Returns how many ids had a live copy. |
 | `Delete(id)` | Delete by id. Returns whether a live copy existed. |
-| `Flush(checkpoint)` | Seal the buffer, write tombstones and the manifest, store your checkpoint. Everything before the call is durable after it. |
+| `Flush(checkpoint)` | Seal the buffer, wait for pending seals, write tombstones and the manifest, store your checkpoint. Everything before the call is durable after it. |
+| `FlushInBackground(checkpoint, onDurable)` | Seal the buffer and return at once. The checkpoint is stored once every seal queued before it is published, then `onDurable` runs. For periodic checkpoints that should not pause the writer. |
 | `DeleteOlderThan(cutoffUtc)` | Retention. Drops whole segments older than the cutoff without reading them; tombstones older rows in straddling segments. |
 | `Compact(force: false)` | Merge small segments per bucket and rewrite segments with many deletes. |
 
@@ -168,8 +174,9 @@ replay. If you have no change feed, call `Flush` after every batch you can't aff
 
 **Threading.** Writes are serialized by a per-index lock: safe from several threads, but they don't run in
 parallel, so one writer thread per index is enough. Queries run concurrently
-with writes, seals and compactions: each query pins a consistent snapshot. Seals happen on the writer's thread
-(seconds per 250k rows). Run `Compact` and `DeleteOlderThan` from a background job, not the writer.
+with writes, seals and compactions: each query pins a consistent snapshot. Full buffers are sealed in the
+background; the writer waits only when `maxPendingSeals` buffers are already pending. Run `Compact` and
+`DeleteOlderThan` from a background job, not the writer.
 
 ## 6. Query
 
@@ -234,8 +241,10 @@ catch (FilterNotSupportedException)
 
 * The first run records the cluster time, scans the collection (projected to the indexed paths) and flushes with
   that time as the checkpoint. After that it tails a change stream (`fullDocument: updateLookup`) from the
-  checkpoint and flushes every `CheckpointEveryChanges` changes or `CheckpointInterval`.
-* If the checkpoint has fallen off the oplog, or the collection is dropped or renamed, and `AutoResync` is on
+  checkpoint. Each batch of changes is applied as runs of `UpsertMany` / `DeleteMany`, in order, and every
+  `CheckpointEveryChanges` changes or `CheckpointInterval` it stores a checkpoint with `FlushInBackground`, so the
+  stream keeps applying while the seal builds. `OnCheckpoint` runs once the checkpoint is stored.
+* If the checkpoint has fallen off the oplog (including an oplog rollover while the cursor reads it), or the collection is dropped or renamed, and `AutoResync` is on
   (default), the index is dropped and rebuilt, at most 3 times in a row.
 * Documents whose vector is missing, the wrong size, NaN or all zeros are left out instead of stalling the stream.
 * `RewritePipeline` turns `[ {$vectorSearch}, ...rest ]` into `[ {$match: {_id: {$in}}}, {$addFields: {score}},
@@ -251,19 +260,21 @@ The change stream needs a replica set (a single-node replica set is enough).
 Run these from a background job per index, not from the writer:
 
 * **Compaction**: `index.Compact()` every few minutes to hourly. It merges a bucket once it has `mergeFactor`
-  segments and rewrites segments with ≥ 20 % deleted rows. A merge of 1M rows takes ~36 s on 24 cores and blocks
-  nothing but other compactions.
+  segments and rewrites segments with ≥ 20 % deleted rows. A merge of 1M rows takes ~36 s on 24 cores. Merges run
+  on their own below-normal-priority threads, so queries and the sync keep running (query p99 313 ms during a
+  100M compaction, against 8.7 s when they shared the thread pool).
 * **Retention**: `index.DeleteOlderThan(DateTime.UtcNow - retention)` daily, then `Flush`.
 
 ### Memory
 
 * The engine's managed heap is small (~7–10 B per vector). Everything else is memory-mapped files in the page
   cache, which the OS evicts as needed.
-* The write buffer holds `sealRows` × 3 KB (768-d floats) at most: 0.75 GB at the default.
+* The write buffer holds `sealRows` × 3 KB (768-d floats), plus up to `maxPendingSeals` full buffers waiting to
+  be sealed: 2.25 GB at the defaults.
 * A merge holds ~1 KB per row of the segments it merges (int8 vector, id, terms) plus the k-means sample:
   about 1–1.5 GB for a 1M-row bucket. Size buckets so a bucket's rows fit comfortably; at 10M rows per
   bucket, a merge needs ~10–15 GB while it runs.
-* After each merge the engine runs a compacting GC that hands the merge's memory back to the OS
+* At the end of each `Compact()` call the engine runs a compacting GC that hands the merges' memory back to the OS
   (`releaseMemoryAfterCompaction`). Without it, .NET's Server GC keeps the memory committed for reuse: in a 10M
   benchmark a process held ~11 GB after daily compactions while its live heap was 0.14 GB.
 * In a container, the GC limits itself to 75 % of the container's memory by default. To cap it explicitly, set
@@ -290,17 +301,20 @@ Start from the defaults and measure recall on your own vectors (see [Benchmark i
 
 | Symptom | Change |
 |---|---|
+| Recall too low on broad filters, text queries against image vectors | Raise `probeFraction` to 0.3: on DataComp at 100M, 0.724 → 0.847 unfiltered for 6 ms more p50. The IVF centroids are trained on the stored vectors, so the lists nearest a text query miss some of its neighbours. |
 | Recall too low on broad filters | Raise `probeCandidateFactor` (more rows scanned) or `minRescorePool` (more rows rescored). |
 | Recall too low at large `limit` | Raise `rescorePoolPerLimit`. |
 | Broad queries too slow | Lower `probeCandidateFactor` / `probeFraction`; check `RowsScored` in the stats. |
 | Narrow filters too slow | Raise `exactScanThreshold` only if the matching rows are few; otherwise leave IVF probing on. |
 | Too many small segments | Lower `sealRows` only if the write buffer's RAM matters; otherwise compact more often. |
 | Merges use too much memory | Use smaller `bucket`s. |
+| Writer stalls while seals build | Raise `sealThreads` and `maxPendingSeals` together (each pending buffer is ~0.75 GB at 768-d). |
+| Query pauses at the end of a compaction | Set `releaseMemoryAfterCompaction` to false and let the GC decommit on its own. |
 
 `numCandidates` per query is the other lever: higher is more recall for more time, as in MongoDB.
 
 Options are read from `index.json` when an index opens. To change them on an existing index, drop and rebuild
-it, or (for the query-time options: `probe*`, `exactScanThreshold`, `*RescorePool*`) edit `index.json` while the
+it, or (for the query-time options: `probe*`, `exactScanThreshold`, `flatScanFraction`, `*RescorePool*`) edit `index.json` while the
 index is closed.
 
 ## 10. Benchmark it
@@ -324,14 +338,20 @@ Useful flags: `--queries`, `--k`, `--candidates`, `--days`, `--bucket-days`, `--
 `--seal-rows`, `--ivf-min-rows`, `--probe-fraction`, `--exact-scan-threshold`, `--query-configs 24:360,360:5400`,
 `--clients 1,4,16`, `--load-seconds`, `--seed`.
 
-Results are written to `bench-results/*.json`, with the run's log (UTC times) and memory figures. The synthetic
+Results are written to `bench-results/*.json`, with the run's log (UTC times) and memory figures.
+
+For real datasets, `tools/datasets/fetch.py` streams DataComp or BigANN vectors into shard files (with filter
+fields derived from the data), and `Madelene.Bench real` ingests them while computing exact ground truth, then
+measures queries before, during and after compaction, throughput, mutations and option sweeps. The results are in
+[benchmarks/real-data.md](benchmarks/real-data.md). `tools/Madelene.SyncLatency` measures how long a MongoDB write
+takes to become searchable (`run-study.sh` runs the scenarios). The synthetic
 data is built to be hard (thin margins between the best matches), but it is still synthetic: it says where the
-costs are, not what recall you will get on real embeddings.
+costs are, not what recall you will get on real embeddings (it overstates text-to-image recall).
 
 ## 11. Limits
 
 * One process, one machine, no replication. Recovery is a rebuild from MongoDB.
-* Seals and compactions block the writer for seconds per 250k rows; a background builder is not built yet.
+* With 10M-row buckets the writer can still wait up to ~2 s when two seals are pending (2 or 3 inserts in 20M).
 * Filter values are doubles: int64 values above 2^53 and Decimal128 lose exactness. Positional paths (`a.0.b`)
   are not supported. The time field must be a BSON date.
 * `exact: true` is exact over int8 vectors, not float32.

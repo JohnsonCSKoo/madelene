@@ -1,12 +1,17 @@
 # Benchmarks
 
-Every report here uses the same harness (`tools/Madelene.Bench`), the same synthetic CLIP-like data (seed 7: 1,000
+**Start with [real-data.md](real-data.md):** DataComp CLIP vectors (12.8M to 1.0B) queried with CLIP text,
+BigANN DEEP and Text-to-Image at 100M, and how long a MongoDB write takes to become searchable, measured before
+and after the engine fixes they led to. Raw reports are in `bench-results/real-data/`.
+
+The other reports use the same harness (`tools/Madelene.Bench`), the same synthetic CLIP-like data (seed 7: 1,000
 clusters around a shared direction, text-like queries shifted by a modality gap, one tenant, 200 sources with Zipf
 popularity, 18 tokens per row from a 500-word vocabulary), the same seven filters and the same exact ground truth.
 Machine: one 24-core Windows 11 desktop, 64 GB RAM, local NVMe.
 
 | Report | What it measures | Scale |
 |---|---|---|
+| [real-data.md](real-data.md) | Madelene on public embeddings: recall, latency, throughput, ingest, compaction, MongoDB sync latency | 12.8M–1.0B |
 | [ARCHITECTURE.md § Performance](../ARCHITECTURE.md#12-performance) | Madelene itself, before and after the 0.2 planner and memory changes | 1M, 10M, 100M |
 | [comparison-milvus.md](comparison-milvus.md) | Milvus 3.0: HNSW, IVF, RaBitQ, DiskANN and AiSAQ index types | 10M (100M extrapolated) |
 | [comparison-qdrant.md](comparison-qdrant.md) | Qdrant 1.20: HNSW with int8 and binary quantization, ACORN filtering | 10M, 100M |
@@ -26,6 +31,7 @@ a little between reports (432–515 QPS at 10M and 16 clients).
 
 | Files | What |
 |---|---|
+| `real-data/` | the real-data runs and sync scenarios ([real-data.md](real-data.md), README) |
 | `bench-stream-100000000x768-20261126-*` | 100M, 0.1 against 0.2 ([ARCHITECTURE.md](../ARCHITECTURE.md#100m-vectors-01-against-02), README) |
 | `bench-stream-100000000x768-20261111-*` | 100M, the first 0.1 run (cited by the Milvus and Qdrant reports) |
 | `bench-1000000x768-*` | 1M, one IVF segment (README) |
@@ -56,8 +62,9 @@ seven filters.
 
 ## Caveats
 
-* The data is synthetic. It is built to be hard (thin margins between the best matches), but recall on real
-  embeddings must be measured with real vectors (`--vectors`, `--query-vectors`).
+* The synthetic data is built to be hard (thin margins between the best matches), but it overstates recall on
+  real text-to-image queries: 0.95–0.99 synthetic against 0.72–0.96 on DataComp at 100M
+  ([real-data.md](real-data.md)). Measure with your own vectors (`--vectors`, `--query-vectors`).
 * Memory limits were not equal across the earlier comparisons: Madelene ran in the host process, Milvus had
   ~14 GB, Qdrant a 24 GB container. The SPTAG/SPFresh comparison put every engine, Madelene included, in the same
   24 GB container.

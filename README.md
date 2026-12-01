@@ -10,7 +10,8 @@ one machine with ~64–128 GB of RAM and NVMe storage.
 Install: `dotnet add package Madelene.Core --prerelease`, plus `Madelene.Mongo` for the MongoDB integration.
 
 > **Status: prototype (0.2).** Correctness is covered by tests (including a property test of the filter
-> engine and an end-to-end MongoDB change-stream test). Benchmarks so far use synthetic data. Read
+> engine and an end-to-end MongoDB change-stream test). Benchmarked on real CLIP embeddings up to 1B vectors
+> (see [Benchmarks](#benchmarks)). Read
 > [Known gaps](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md#14-known-gaps) before using it for anything real.
 
 | Document | What it covers |
@@ -18,7 +19,7 @@ Install: `dotnet add package Madelene.Core --prerelease`, plus `Madelene.Mongo` 
 | [docs/GUIDE.md](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md) | Build, embed, configure, operate, tune and benchmark it. |
 | [docs/ARCHITECTURE.md](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md) | How it works: storage, encoding, query and write paths, durability, memory, performance. |
 | [CHANGELOG.md](https://github.com/JohnsonCSKoo/madelene/blob/main/CHANGELOG.md) | Each iteration: what changed, why, and what was measured. |
-| [docs/benchmarks/](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/benchmarks/README.md) | Comparisons with Milvus, Qdrant, SPTAG/SPFresh, and the full-text experiment. |
+| [docs/benchmarks/](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/benchmarks/README.md) | Real-data results (12.8M to 1B vectors, MongoDB sync latency), comparisons with Milvus, Qdrant, SPTAG/SPFresh, and the full-text experiment. |
 
 ## How it works (one paragraph)
 
@@ -37,7 +38,9 @@ RAM. Details: [docs/ARCHITECTURE.md](https://github.com/JohnsonCSKoo/madelene/bl
 | `src/Madelene.Core` | The engine (no dependencies). |
 | `src/Madelene.Mongo` | MongoDB integration: change-stream sync, BSON filters, `$vectorSearch` pipeline rewrite. |
 | `tests/Madelene.Tests` | Unit, property and (opt-in) MongoDB integration tests. |
-| `tools/Madelene.Bench` | Recall/latency benchmark on synthetic CLIP-like data or real `.npy` embeddings. |
+| `tools/Madelene.Bench` | Recall/latency benchmark on synthetic CLIP-like data, `.npy` embeddings, or sharded real datasets (`real` mode). |
+| `tools/Madelene.SyncLatency` | How long a MongoDB write takes to become searchable, under load. |
+| `tools/datasets` | Fetches DataComp and BigANN shards for the bench, and builds its report tables. |
 
 ## Quick start
 
@@ -101,68 +104,58 @@ catch (FilterNotSupportedException)
 * Anything else (`$exists`, null equality, regex, `euclidean`, …) throws `FilterNotSupportedException`,
   so callers can fall back to MongoDB.
 
-## Benchmarks (synthetic)
+## Benchmarks
 
-Synthetic CLIP-like data: 1,000 clusters, a shared mean direction, and "text" queries shifted by a
-modality-gap vector so the best matches have low cosine and thin margins. 768-d, k = 24,
-`numCandidates` = 360 (raised to the 1,000 rescore floor). Machine: 24-core desktop, 64 GB RAM, local
-NVMe. Recall is against exact float32 search over the rows matching the filter.
+One desktop: 24 cores, 64 GB of RAM, one NVMe drive. Limit 24, `numCandidates` 360 (raised to the 1,000-row
+rescore floor), repeat pass. Recall is against exact float32 search over the rows matching the filter.
 
-**100M vectors, 100 daily IVF segments of 1M rows, one tenant, 200 sources** (`--stream`)
+**100M real vectors.** DataComp CLIP ViT-L/14 image vectors (768-d), queried with CLIP text vectors from captions
+that were never ingested. 101.5M rows in 100 daily segments, 94 GB on disk, so the index does not fit in the page
+cache. Filter fields come from the data: the image's domain as the source, caption words as tags.
 
-The machine has 64 GB RAM, so the 95 GB index does not fit in the page cache; the rest is memory-mapped from
-NVMe. Repeat pass (the second run of each query), 50 text-like queries per filter, version 0.2:
+| Filter | Selectivity | Rows scored | Recall@24 | p50 | p99 |
+|---|---|---|---|---|---|
+| tenant only (all 100 days) | 100% | 2.48M | 0.724 | 27.0 ms | 43.0 ms |
+| + busiest source | 2.9% | 2.99M | 0.934 | 47.6 ms | 70.9 ms |
+| + mid source | 0.50% | 512k | 0.929 | 22.1 ms | 43.6 ms |
+| + 2 tags (AND) | 0.010% | 10k | 0.923 | 16.7 ms | 40.0 ms |
+| + tag OR + NOT | 1.3% | 1.28M | 0.934 | 30.8 ms | 51.7 ms |
+| + last 20% of time | 20% | 629k | 0.814 | 15.0 ms | 30.1 ms |
+| + mid source + 5% of time | 0.025% | 25k | 0.955 | 5.0 ms | 12.3 ms |
 
-| Filter | Selectivity | Rows scored | Recall@24 | p50 | p99 | Recall@360 (5,400 cand) | p50 |
-|---|---|---|---|---|---|---|---|
-| tenant only (all 100 days) | 100% | 568k | 0.951 | 17.4 ms | 38.7 ms | 0.957 | 34.2 ms |
-| + busiest source | 21.3% | 121k | 0.983 | 17.3 ms | 49.2 ms | 0.984 | 25.6 ms |
-| + mid source | 0.28% | 281k | 0.984 | 21.3 ms | 45.6 ms | 0.994 | 26.5 ms |
-| + 2 tokens (AND) | 28.4% | 161k | 0.970 | 17.8 ms | 66.1 ms | 0.984 | 25.0 ms |
-| + token OR + NOT | 20.8% | 118k | 0.972 | 18.7 ms | 56.0 ms | 0.987 | 25.6 ms |
-| + last 20% of time | 20.0% | 228k | 0.978 | 11.9 ms | 23.3 ms | 0.986 | 18.2 ms |
-| + mid source + 5% of time | 0.014% | 14k | 0.993 | 4.7 ms | 15.5 ms | 0.992 | 6.5 ms |
+Mixing all seven filters: 33 QPS with 1 client, 52 QPS with 16 (p99 0.69 s). Disk 924 B/vector. Compacting
+506 sealed segments into 100 took 76 min with a 5.4 GB peak; queries during it had a p99 of 313 ms.
 
-First pass (colder pages): 5–25 ms p50. Throughput, mixing all seven filters at limit 24 / 360 candidates:
+* Selective filters hold 0.92–0.96; the int8 rescore copy caps them at about 0.95.
+* Broad filters lose recall on IVF segments with text queries, because the centroids are trained on image
+  vectors. For cross-modal data set `probeFraction` to 0.3: 0.847 unfiltered and 0.896 on the last 20 %, for
+  4–6 ms more p50. Same-modality queries don't need it.
 
-| Clients | QPS | p50 | p95 | p99 |
-|---|---|---|---|---|
-| 1 | 53.9 | 18 ms | 37 ms | 51 ms |
-| 4 | 96.5 | 40 ms | 69 ms | 79 ms |
-| 16 | 111.6 | 141 ms | 232 ms | 271 ms |
+**Writes.** One writer inserts 149k vectors/s (768-d, two 10M-row daily buckets). Next to MongoDB 8.0, a
+document is searchable 2–5 ms (p50) after MongoDB commits it, with a p99 of 5–62 ms at 1,000–10,000 writes/s,
+including on a 91M-row index.
 
-Version 0.1 on the same index took 14–120 ms p50 and peaked at 28 QPS: its planner gave every segment the whole
-query's probe budget, so it scored 2–10M rows per broad query for the same recall. The comparison is in
-[docs/ARCHITECTURE.md](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md#100m-vectors-01-against-02). Ingest 87–94k vectors/s, compaction of
-400 sealed segments into 100 IVF segments ~64 min on an idle machine, disk 952 B/vector, managed heap 0.64 GB.
+**1.0B, measured on 0.2.0-alpha.1 only.** 1,011M DataComp vectors take 930 GB (14× the RAM). Ingest ran at 74k
+vectors/s and bulk compaction took 14.6 h. Queries were disk-bound: 287 ms unfiltered p50, 6.2 QPS with 16
+clients. It has not been rerun since the fixes.
 
-**1M vectors, one 1M-row IVF segment (2,000 lists), fully cached**
-
-| Filter | Selectivity | Recall@24 | p50 | p99 |
-|---|---|---|---|---|
-| tenant only | 100% | 0.984 | 1.7 ms | 17.1 ms |
-| + busiest source | 21.3% | 0.987 | 1.0 ms | 1.4 ms |
-| + mid source | 0.27% | 0.988 | 0.9 ms | 6.7 ms |
-| + 2 tokens (AND) | 28.2% | 0.990 | 1.0 ms | 1.4 ms |
-| + token OR + NOT | 20.8% | 0.985 | 1.1 ms | 2.0 ms |
-| + last 20% of time | 20.0% | 0.992 | 4.5 ms | 7.7 ms |
-| + mid source + 5% of time | 0.016% | 0.995 | 11.9 ms | 15.3 ms |
-
-Disk: 950 B/vector (≈ 2.9 TB for 3 B vectors). Ingest: ~91k vectors/s.
-Compaction + IVF build of 1M rows: 36 s. Exact mode (`exact: true`) scores every matching row with int8
-vectors: 6–14 ms at 1M.
+Details, the 20M and 1B runs, BigANN DEEP and Text-to-Image, and the open questions:
+[docs/benchmarks/real-data.md](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/benchmarks/real-data.md).
+The synthetic benchmark (0.95–0.99 recall@24, 4.7–21 ms p50 at 100M on 0.2.0-alpha.1) is in
+[docs/ARCHITECTURE.md](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md#12-performance).
+It is built to be hard, but it overstates recall on real text-to-image queries.
 
 Run it yourself:
 
 ```bash
 dotnet run -c Release --project tools/Madelene.Bench -- --rows 1000000 --days 1
-dotnet run -c Release --project tools/Madelene.Bench -- --stream --rows 100000000 --days 100 --ivf-min-rows 500000 --dir D:/bench/100m --keep --reuse
 dotnet run -c Release --project tools/Madelene.Bench -- --vectors data.npy --query-vectors queries.npy --rows 5000000
+# real datasets: fetch shards with tools/datasets/fetch.py (python -I), then
+dotnet run -c Release --project tools/Madelene.Bench -- real --name dc100m --shards-dir D:/shards \
+  --query-dir D:/queries --dir D:/bench/dc100m --results bench-results --days 100
 ```
 
-These numbers say the engine works and where its costs are; they do not predict recall on real
-embeddings. **Measure with your own vectors and queries** (`--vectors/--query-vectors`) before
-choosing settings.
+**Measure with your own vectors and queries** (`--vectors/--query-vectors`) before choosing settings.
 
 ## Tests
 

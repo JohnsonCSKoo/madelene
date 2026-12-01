@@ -1,0 +1,115 @@
+{
+  "scenario": "S03e-10kps-ckpt-500k-noprobe",
+  "options": {
+    "Scenario": "S03e-10kps-ckpt-500k-noprobe",
+    "Mongo": "mongodb://localhost:27117/?directConnection=true",
+    "WriteConcern": "majority",
+    "Op": "insert",
+    "Rate": 10000,
+    "Writers": 8,
+    "Seconds": 120,
+    "Warmup": 20,
+    "BurstEvery": 0,
+    "BurstSize": 0,
+    "ProbeEvery": 100000000,
+    "PrefillRows": 0,
+    "PrefillDays": 13,
+    "PrefillToday": false,
+    "PrefillCompact": false,
+    "SeedDocs": 0,
+    "CompactAt": -1,
+    "RestartAt": -1,
+    "RestartDown": 10,
+    "SealRows": 250000,
+    "KeepIndex": false,
+    "NoReleaseMemory": false,
+    "CheckpointChanges": 500000,
+    "PoolSize": 500000,
+    "IndexDir": "C:\\bench\\idx\\sync",
+    "VectorsDir": "C:\\bench\\cache\\datacomp-small",
+    "Results": "C:/bench/results/mongo-sync/raw"
+  },
+  "clockOffsetMs": 0.1269,
+  "ops": 1199883,
+  "opsPerSecond": 9998.185860592543,
+  "measured": 999912,
+  "writeErrors": 0,
+  "catchUpSecondsAfterWriterStopped": 0.0312787,
+  "neverVisible": 0,
+  "commitToVisibleMs": {
+    "count": 999912,
+    "mean": 55.756,
+    "p50": 6.251,
+    "p95": 441.533,
+    "p99": 1001.355,
+    "p999": 1607.339,
+    "max": 1683.891,
+    "min": 2.978
+  },
+  "writeToVisibleMs": {
+    "count": 999912,
+    "mean": 61.707,
+    "p50": 6.65,
+    "p95": 460.007,
+    "p99": 1078.321,
+    "p999": 1608.132,
+    "max": 1684.652,
+    "min": 4.1
+  },
+  "writeToAckMs": {
+    "count": 999912,
+    "mean": 11.784,
+    "p50": 5.028,
+    "p95": 29.01,
+    "p99": 173.492,
+    "p999": 411.65,
+    "max": 411.65,
+    "min": 3.296
+  },
+  "ackToVisibleMs": {
+    "count": 999912,
+    "mean": 49.923,
+    "p50": 1.596,
+    "p95": 432.65,
+    "p99": 992.034,
+    "p999": 1604.092,
+    "max": 1680.377,
+    "min": -13.502
+  },
+  "writeToSearchableMs": {
+    "count": 0
+  },
+  "visibleToSearchableMs": {
+    "count": 0
+  },
+  "writeToDurableMs": {
+    "count": 999912,
+    "mean": 14759.951,
+    "p50": 14351.618,
+    "p95": 29348.583,
+    "p99": 30558.386,
+    "p999": 31232.338,
+    "max": 31356.614,
+    "min": 198.529
+  },
+  "checkpoints": 5,
+  "events": [
+    "27.1s segments 0 -\u003E 1",
+    "28.6s segments 1 -\u003E 2",
+    "54.2s segments 2 -\u003E 3",
+    "58.7s segments 3 -\u003E 4",
+    "84.8s segments 4 -\u003E 5",
+    "88.8s segments 5 -\u003E 6",
+    "115.0s segments 6 -\u003E 7",
+    "119.5s segments 7 -\u003E 8"
+  ],
+  "finalIndex": {
+    "Segments": 9,
+    "IvfSegments": 0,
+    "SegmentRows": 1199883,
+    "LiveSegmentRows": 1199883,
+    "BufferedRows": 0,
+    "DiskBytes": 1102912455,
+    "Checkpoint": "rt:{ \u0022_data\u0022 : \u0022826B098BA8000000012B0429296E1404\u0022 }"
+  }
+}

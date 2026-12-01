@@ -1,0 +1,55 @@
+{
+  "scenario": "S10-initial-sync-1M",
+  "options": {
+    "Scenario": "S10-initial-sync-1M",
+    "Mongo": "mongodb://localhost:27117/?directConnection=true",
+    "WriteConcern": "majority",
+    "Op": "insert",
+    "Rate": 1000,
+    "Writers": 8,
+    "Seconds": 0,
+    "Warmup": 30,
+    "BurstEvery": 0,
+    "BurstSize": 0,
+    "ProbeEvery": 100,
+    "PrefillRows": 0,
+    "PrefillDays": 13,
+    "PrefillToday": false,
+    "PrefillCompact": false,
+    "SeedDocs": 1000000,
+    "CompactAt": -1,
+    "RestartAt": -1,
+    "RestartDown": 10,
+    "SealRows": 250000,
+    "KeepIndex": false,
+    "PoolSize": 500000,
+    "IndexDir": "C:\\bench\\idx\\sync",
+    "VectorsDir": "C:\\bench\\cache\\datacomp-small",
+    "Results": "C:/bench/results/mongo-sync/raw"
+  },
+  "clockOffsetMs": -0.817,
+  "seedDocsPerSecond": 82788.94359619076,
+  "initialSync": {
+    "docs": 1000000,
+    "seconds": 24.7720109,
+    "docsPerSecond": 40368.13983478426,
+    "index": {
+      "Segments": 4,
+      "IvfSegments": 0,
+      "SegmentRows": 1000000,
+      "LiveSegmentRows": 1000000,
+      "BufferedRows": 0,
+      "DiskBytes": 926058391,
+      "Checkpoint": "ts:7712814957766639835"
+    }
+  },
+  "finalIndex": {
+    "Segments": 4,
+    "IvfSegments": 0,
+    "SegmentRows": 1000000,
+    "LiveSegmentRows": 1000000,
+    "BufferedRows": 0,
+    "DiskBytes": 926058391,
+    "Checkpoint": "ts:7712814957766639835"
+  }
+}

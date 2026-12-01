@@ -131,11 +131,11 @@ a:not(.btn):not(.wordmark):hover { text-decoration-color: currentColor; color: v
 .days i { position: relative; aspect-ratio: 1; overflow: hidden; background: var(--color-paper-3); outline: var(--rule-hair) solid var(--color-rule); outline-offset: -1px; transition: opacity var(--dur-short) var(--ease-out) calc(var(--d, 0) * 5ms); }
 .days i::after { content: ""; position: absolute; inset: 0; background: var(--color-accent-2); transform-origin: bottom; transform: scaleY(max(var(--fill), 0.1)); transition: transform var(--dur-long) var(--ease-out) calc(var(--d, 0) * 5ms), opacity var(--dur-short) var(--ease-out) calc(var(--d, 0) * 5ms); animation: fill-in var(--dur-long) var(--ease-out) calc(400ms + var(--d, 0) * 6ms) backwards; }
 @keyframes fill-in { from { transform: scaleY(0); } }
-.planner:has(#q2:checked) .days { --fill: 0.213; }
-.planner:has(#q3:checked) .days { --fill: 0.0028; }
-.planner:has(#q4:checked) .days { --fill: 0.284; }
-.planner:has(#q5:checked) .days { --fill: 0.208; }
-.planner:has(#q7:checked) .days { --fill: 0.0028; }
+.planner:has(#q2:checked) .days { --fill: 0.029; }
+.planner:has(#q3:checked) .days { --fill: 0.005; }
+.planner:has(#q4:checked) .days { --fill: 0.0001; }
+.planner:has(#q5:checked) .days { --fill: 0.013; }
+.planner:has(#q7:checked) .days { --fill: 0.005; }
 .planner:has(#q6:checked) .days i:not(:nth-child(n+81)),
 .planner:has(#q7:checked) .days i:not(:nth-child(n+51):nth-child(-n+55)) { opacity: 0.4; }
 .planner:has(#q6:checked) .days i:not(:nth-child(n+81))::after,
