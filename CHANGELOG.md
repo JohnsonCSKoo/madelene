@@ -4,7 +4,7 @@ How Madelene got here, iteration by iteration: what changed, why, and what was m
 synthetic CLIP-like data on one 24-core desktop with 64 GB RAM and NVMe unless noted (the latest entry uses real
 embeddings). Reports are in `bench-results/` and [docs/benchmarks/](docs/benchmarks/README.md).
 
-## Unreleased: fixes from the real-data benchmarks
+## 0.2.0-alpha.2: fixes from the real-data benchmarks
 
 The first benchmarks on real embeddings (DataComp CLIP vectors from 12.8M to 1.0B, BigANN DEEP and Text-to-Image
 at 100M) and a MongoDB write → searchable study found compaction stalling everything else in the process,
