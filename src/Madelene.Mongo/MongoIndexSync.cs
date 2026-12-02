@@ -165,12 +165,17 @@ public sealed class MongoIndexSync
                 var mapped = TryMap(doc);
                 if (mapped == null)
                     continue;
-                Index.Insert(mapped); // the index starts empty and a collection scan yields each _id once
+                // Insert, not upsert: the index starts empty, and looking every id up would slow the scan. A
+                // collection scan can still return a document twice when it is deleted and re-inserted while the
+                // scan runs (the re-insert gets a new record position). Both copies are removed by the delete
+                // replayed from startTime below, and search de-duplicates ids meanwhile.
+                Index.Insert(mapped);
                 indexed++;
             }
         }
 
-        // Changes made during the scan are replayed from startTime; upserts and deletes are idempotent.
+        // Changes made during the scan are replayed from startTime; upserts and deletes are idempotent. Until the
+        // first replayed checkpoint is stored, a document changed mid-scan may have an extra (older) row.
         Index.Flush(TimestampPrefix + startTime.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
         _options.Log?.Invoke($"Initial sync of '{_definition.Name}' indexed {indexed} documents.");
         return indexed;

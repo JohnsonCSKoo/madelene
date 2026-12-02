@@ -370,7 +370,13 @@ internal static class Parent
             return ("ok (no index yet)", 0, 0, null);
         var rows = LiveRows(index);
         var dupes = rows.GroupBy(r => r.Id).Where(g => g.Count() > 1).Select(g => g.Key).ToList();
-        var check = dupes.Count == 0 ? "ok" : $"FAIL: {dupes.Count} documents with more than one live row (e.g. {string.Join(", ", dupes.Take(5))})";
+        // A collection scan returns a document deleted and re-inserted during the scan twice, and the initial sync
+        // inserts both; the replay from the scan's start time removes them. So duplicates are expected while the
+        // checkpoint is still the initial sync's ("ts:"), and are an error once a replayed one ("rt:") is stored.
+        var check = dupes.Count == 0 ? "ok"
+            : index.Checkpoint?.StartsWith("ts:", StringComparison.Ordinal) == true
+                ? $"ok ({dupes.Count} duplicate(s) from the initial scan, before the first replayed checkpoint)"
+                : $"FAIL: {dupes.Count} documents with more than one live row (e.g. {string.Join(", ", dupes.Take(5))})";
         return (check, rows.Count, index.Segments.Count, index.Checkpoint);
     }
 
