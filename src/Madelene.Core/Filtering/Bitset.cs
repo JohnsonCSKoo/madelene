@@ -106,22 +106,40 @@ public sealed class Bitset
     public int CountRange(int start, int end)
     {
         var count = 0;
-        for (var i = start; i < end;)
+        for (var p = start; p < end;)
         {
-            if ((i & 63) == 0 && i + 64 <= end)
-            {
-                count += BitOperations.PopCount(_words[i >> 6]);
-                i += 64;
-            }
-            else
-            {
-                if (Get(i))
-                    count++;
-                i++;
-            }
+            var w = p >> 6;
+            var wordEnd = System.Math.Min(end, (w + 1) << 6);
+            count += BitOperations.PopCount(RangeBits(w, p, wordEnd));
+            p = wordEnd;
         }
 
         return count;
+    }
+
+    /// <summary>True if any bit in [<paramref name="start"/>, <paramref name="end"/>) is set.</summary>
+    public bool AnySet(int start, int end)
+    {
+        for (var p = start; p < end;)
+        {
+            var w = p >> 6;
+            var wordEnd = System.Math.Min(end, (w + 1) << 6);
+            if (RangeBits(w, p, wordEnd) != 0)
+                return true;
+            p = wordEnd;
+        }
+
+        return false;
+    }
+
+    /// <summary>Word <paramref name="w"/> masked to bit positions [<paramref name="from"/>, <paramref name="to"/>),
+    /// which lie within that word (to may be the next word's first bit).</summary>
+    private ulong RangeBits(int w, int from, int to)
+    {
+        var bits = _words[w] & (~0UL << (from & 63));
+        if ((to & 63) != 0)
+            bits &= (1UL << (to & 63)) - 1;
+        return bits;
     }
 
     /// <summary>

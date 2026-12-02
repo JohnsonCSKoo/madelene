@@ -102,4 +102,25 @@ public sealed class ScanPoolTests
             }
         }
     }
+
+    [Fact]
+    public void CountRangeAndAnySetMatchGetForAnyRange()
+    {
+        var rng = new Random(11);
+        foreach (var density in new[] { 0.0, 0.002, 0.3, 1.0 })
+        {
+            var bits = new Bitset(1_000);
+            for (var i = 0; i < 1_000; i++)
+                if (rng.NextDouble() < density)
+                    bits.Set(i);
+            for (var start = 0; start <= 1_000; start += 7)
+            foreach (var length in new[] { 0, 1, 5, 63, 64, 65, 130, 1_000 })
+            {
+                var end = System.Math.Min(1_000, start + length);
+                var expected = Enumerable.Range(start, end - start).Count(bits.Get);
+                Assert.Equal(expected, bits.CountRange(start, end));
+                Assert.Equal(expected > 0, bits.AnySet(start, end));
+            }
+        }
+    }
 }

@@ -589,6 +589,7 @@ internal static class RealDataBench
     {
         var n = Math.Min(maxQueries ?? scenario.Queries, scenario.Queries);
         var latencies = new List<double>(n);
+        var tieRecall = new double[TieEpsilons.Length];
         double recall = 0, recallExactSubset = 0, filter = 0, plan = 0, scan = 0, rescore = 0, buffer = 0;
         var subset = Math.Min(n, ExactPassQueries);
         long scored = 0, rescored = 0, ivf = 0, flat = 0, matched = 0;
@@ -612,6 +613,21 @@ internal static class RealDataBench
             recall += (double)hits / k;
             if (q < subset)
                 recallExactSubset += (double)hits / k;
+            if (truth.Scores != null)
+            {
+                // A hit counts if its true score is within eps of the k-th true score (ties with duplicates).
+                var trueScores = truth.Scores[s][q];
+                var scoreOf = new Dictionary<long, float>(expected.Length);
+                for (var i = 0; i < expected.Length; i++)
+                    scoreOf.TryAdd(expected[i], trueScores[i]);
+                for (var e = 0; e < TieEpsilons.Length; e++)
+                {
+                    var threshold = trueScores[k - 1] - TieEpsilons[e];
+                    var tieHits = result.Hits.Take(k).Count(h =>
+                        scoreOf.TryGetValue(long.Parse(h.Id, CultureInfo.InvariantCulture), out var ts) && ts >= threshold);
+                    tieRecall[e] += (double)tieHits / k;
+                }
+            }
         }
 
         latencies.Sort();
@@ -629,13 +645,15 @@ internal static class RealDataBench
             // Recall over the queries the exact pass runs (the first ExactPassQueries), so approximate and exact
             // recall can be compared on the same queries; the first queries are not representative of the rest.
             ["recallExactSubset"] = subset > 0 ? recallExactSubset / subset : null,
+            ["recallTie1e4"] = truth.Scores != null ? tieRecall[0] / n : null,
+            ["recallTie1e3"] = truth.Scores != null ? tieRecall[1] / n : null,
             ["p50Ms"] = Pct(latencies, 0.5), ["p95Ms"] = Pct(latencies, 0.95), ["p99Ms"] = Pct(latencies, 0.99), ["maxMs"] = latencies[^1],
             ["meanMs"] = latencies.Average(),
             ["filterMs"] = filter / n, ["planMs"] = plan / n, ["scanMs"] = scan / n, ["rescoreMs"] = rescore / n, ["bufferMs"] = buffer / n,
             ["rowsScored"] = (double)scored / n, ["rowsRescored"] = (double)rescored / n, ["ivfSegments"] = (double)ivf / n, ["flatSegments"] = (double)flat / n,
             ["rowsMatched"] = (double)matched / n,
         };
-        log($"{scenario.Name,-34} {r["config"],-22} {pass,-6} n={n,4} sel {(double)truth.Matched[s] / rows,8:P3} recall {recall / n:F3} (first {subset}: {(subset > 0 ? recallExactSubset / subset : 0):F3}) " +
+        log($"{scenario.Name,-34} {r["config"],-22} {pass,-6} n={n,4} sel {(double)truth.Matched[s] / rows,8:P3} recall {recall / n:F3} (first {subset}: {(subset > 0 ? recallExactSubset / subset : 0):F3}{(truth.Scores != null ? $"; tie {tieRecall[0] / n:F3}/{tieRecall[1] / n:F3}" : "")}) " +
             $"p50 {Pct(latencies, 0.5),7:F1} p95 {Pct(latencies, 0.95),7:F1} p99 {Pct(latencies, 0.99),7:F1} ms | filter {filter / n:F1} plan {plan / n:F1} scan {scan / n:F1} rescore {rescore / n:F1} | scored {(double)scored / n:N0} rescored {(double)rescored / n:N0}");
         return r;
     }
@@ -890,7 +908,13 @@ internal static class RealDataBench
 
     internal sealed record Scenario(string Name, FilterNode Filter, int Queries);
 
-    internal sealed record Truth(long Rows, long[] Matched, long[][][] Rows_);
+    /// <summary>Exact top-k ids per scenario and query, best first, and their float32 scores (null in truth files
+    /// saved before scores were kept; tie-aware recall is then not reported).</summary>
+    internal sealed record Truth(long Rows, long[] Matched, long[][][] Rows_, float[][][]? Scores = null);
+
+    /// <summary>Tie-aware recall: a hit counts when its true score is within this of the k-th true score. DataComp
+    /// holds duplicate and near-duplicate images whose order among themselves is arbitrary (round 3, 2 Dec).</summary>
+    private static readonly float[] TieEpsilons = [1e-4f, 1e-3f];
 
     // ------------------------------------------------------------------ ground truth
 
@@ -978,7 +1002,8 @@ internal static class RealDataBench
         }
 
         public Truth Result(long rows) =>
-            new(rows, _matched, _heaps.Select(perQuery => perQuery.Select(h => h.BestFirst()).ToArray()).ToArray());
+            new(rows, _matched, _heaps.Select(perQuery => perQuery.Select(h => h.BestFirst()).ToArray()).ToArray(),
+                _heaps.Select(perQuery => perQuery.Select(h => h.BestFirstScores()).ToArray()).ToArray());
     }
 
     private sealed class TopK(int k)
@@ -1008,6 +1033,8 @@ internal static class RealDataBench
         }
 
         public long[] BestFirst() => _heap.UnorderedItems.OrderByDescending(x => x.Priority).Select(x => x.Element).ToArray();
+
+        public float[] BestFirstScores() => _heap.UnorderedItems.Select(x => x.Priority).OrderDescending().ToArray();
     }
 }
 

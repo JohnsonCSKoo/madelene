@@ -266,18 +266,34 @@ public sealed partial class VectorIndex
                         || matched <= options.FlatScanFraction * seg.LiveRows;
         }
 
-        // Similarity of the query to every centroid, and each IVF segment's lists in best-first order.
+        // Similarity of the query to every centroid, and each IVF segment's lists in best-first order. A segment
+        // scanned flat needs a list's centroid dot only for the 1-bit estimates of rows it scans: not for lists its
+        // mask leaves empty (most lists under a selective filter: ~200k centroid dots at 100M rows otherwise), and
+        // not at all for exact search, which scores int8. Its empty lists get no work items either.
         var dots = new float[n][];
         var order = new int[n][];
+        var scanList = new bool[n][];
         Parallel.For(0, n, i =>
         {
-            var seg = candidates[i].Segment;
+            var (seg, mask, _) = candidates[i];
             var d = new float[seg.Clusters];
-            for (var c = 0; c < seg.Clusters; c++)
-                d[c] = VectorMath.Dot(query, seg.Centroids.AsSpan(c * seg.Dimensions, seg.Dimensions));
             dots[i] = d;
             if (isFlat[i])
+            {
+                var scan = new bool[seg.Clusters];
+                for (var c = 0; c < seg.Clusters; c++)
+                {
+                    scan[c] = mask == null || mask.AnySet(seg.ClusterOffsets[c], seg.ClusterOffsets[c + 1]);
+                    if (scan[c] && !request.Exact)
+                        d[c] = VectorMath.Dot(query, seg.Centroids.AsSpan(c * seg.Dimensions, seg.Dimensions));
+                }
+
+                scanList[i] = scan;
                 return;
+            }
+
+            for (var c = 0; c < seg.Clusters; c++)
+                d[c] = VectorMath.Dot(query, seg.Centroids.AsSpan(c * seg.Dimensions, seg.Dimensions));
             var keys = new float[seg.Clusters];
             var lists = new int[seg.Clusters];
             for (var c = 0; c < seg.Clusters; c++)
@@ -300,7 +316,8 @@ public sealed partial class VectorIndex
                 flat++;
                 var (seg, mask, _) = candidates[i];
                 for (var c = 0; c < seg.Clusters; c++)
-                    AddList(work, seg, mask, c, dots[i][c]);
+                    if (scanList[i][c])
+                        AddList(work, seg, mask, c, dots[i][c]);
             }
             else
             {
