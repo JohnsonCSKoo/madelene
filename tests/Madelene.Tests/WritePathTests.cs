@@ -259,4 +259,41 @@ public sealed class WritePathTests
         Exact = exact,
         Filter = filter == null ? FilterNode.MatchAll : JsonFilterParser.Parse(filter),
     };
+
+    /// <summary>
+    /// A leftover file that another process holds open (antivirus, backup) must not make the index fail to open
+    /// (round 3 crash test, cycle 233: a stale tombstone .tmp file). It is deleted at a later open instead.
+    /// </summary>
+    [Fact]
+    public void OpenSkipsGarbageThatAnotherProcessHoldsOpen()
+    {
+        using var tmp = new TempDirectory();
+        var docs = TestData.Documents(2_000, 16, seed: 51, days: 1);
+        string segmentDir;
+        using (var index = VectorIndex.Create(tmp.Path, TestData.Definition("gc", 16, new MadeleneIndexOptions { SealRows = 1_000 })))
+        {
+            index.UpsertMany(docs);
+            index.Flush("cp");
+            segmentDir = index.Segments[0].Directory;
+        }
+
+        var staleTomb = Path.Combine(segmentDir, "tomb-999999.u64.tmp");
+        var orphan = Path.Combine(tmp.Path, "seg-99999999");
+        Directory.CreateDirectory(orphan);
+        File.WriteAllText(staleTomb, "x");
+        File.WriteAllText(Path.Combine(orphan, "codes.u8"), "x");
+        using (new FileStream(staleTomb, FileMode.Open, FileAccess.Read, FileShare.None))
+        using (new FileStream(Path.Combine(orphan, "codes.u8"), FileMode.Open, FileAccess.Read, FileShare.None))
+        using (var index = VectorIndex.Open(tmp.Path, "gc"))
+        {
+            Assert.Equal("cp", index.Checkpoint);
+            Assert.Equal(docs.Count, index.GetStatistics().LiveSegmentRows);
+        }
+
+        using (VectorIndex.Open(tmp.Path, "gc"))
+        {
+            Assert.False(File.Exists(staleTomb));
+            Assert.False(Directory.Exists(orphan));
+        }
+    }
 }

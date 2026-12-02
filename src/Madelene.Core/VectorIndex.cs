@@ -399,6 +399,12 @@ public sealed partial class VectorIndex : IDisposable
             seg.DeleteTombstoneGeneration(previous);
     }
 
+    /// <summary>
+    /// Deletes what the manifest does not reference: segment directories of unpublished seals and merges, and
+    /// tombstone generations other than the live one. Best effort: nothing here is read, so a file that another
+    /// process holds open (an antivirus scan of a fresh file, a backup agent) is left for the next open instead of
+    /// failing this one. A failed open marks the index as failed, and the host would rebuild it from scratch.
+    /// </summary>
     private static void CollectGarbage(string directory, Manifest manifest)
     {
         var live = manifest.Segments.ToDictionary(s => SegmentBuilder.SegmentDirectoryName(s.Id), s => s.TombstoneGeneration);
@@ -407,15 +413,27 @@ public sealed partial class VectorIndex : IDisposable
             var name = Path.GetFileName(dir);
             if (!live.TryGetValue(name, out var generation))
             {
-                System.IO.Directory.Delete(dir, recursive: true);
+                TryDeleteGarbage(() => System.IO.Directory.Delete(dir, recursive: true));
                 continue;
             }
 
             foreach (var tomb in System.IO.Directory.EnumerateFiles(dir, "tomb-*"))
             {
                 if (Path.GetFileName(tomb) != SegmentFileNames.Tombstones(generation))
-                    File.Delete(tomb);
+                    TryDeleteGarbage(() => File.Delete(tomb));
             }
+        }
+    }
+
+    private static void TryDeleteGarbage(Action delete)
+    {
+        try
+        {
+            FileRetry.Run(delete, attempts: 3);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Held by another process: left for the next open.
         }
     }
 
