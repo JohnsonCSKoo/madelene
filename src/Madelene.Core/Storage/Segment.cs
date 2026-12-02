@@ -196,6 +196,15 @@ internal sealed unsafe class Segment : IDisposable
     /// <summary>The index codebook the int8 vectors are relative to.</summary>
     public Madelene.Quantization.Int8Codebook Codebook { get; }
 
+    /// <summary>Copies the row's stored int8 vector, scale and codebook reference (compaction carries them unchanged).</summary>
+    public void CopyInt8(int row, Span<sbyte> destination, out float scale, out byte reference)
+    {
+        var dims = Dimensions;
+        new ReadOnlySpan<sbyte>(Vectors + (long)row * dims, dims).CopyTo(destination);
+        scale = Scales[row];
+        reference = Refs[row];
+    }
+
     /// <summary>Decodes the row's int8 vector (codebook centroid + residual; not renormalized).</summary>
     public void DecodeVector(int row, Span<float> destination)
     {

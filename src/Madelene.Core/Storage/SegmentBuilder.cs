@@ -80,34 +80,49 @@ internal static class SegmentBuilder
             for (var start = 0; start < n; start += ChunkRows)
             {
                 var count = System.Math.Min(ChunkRows, n - start);
-                Parallel.For(0, count, parallel, () => (new float[dims], new float[dims], new float[dims]), (i, _, scratch) =>
+                // Rows go in blocks of four, so the rotation's matrix rows and the codebook's centroids are loaded once
+                // per four rows (VectorMath.Dot4, ~2× faster than one row at a time).
+                Parallel.For(0, (count + 3) / 4, parallel, () => new BlockScratch(dims), (block, _, s) =>
                 {
-                    var newRow = start + i;
-                    var src = order[newRow];
-                    var cluster = labels[src];
-                    var v = scratch.Item3;
-                    rows[src].CopyVectorTo(v);
-                    var residual = scratch.Item1;
-                    var rotated = scratch.Item2;
-                    var centre = centroids[cluster];
-                    for (var d = 0; d < dims; d++)
-                        residual[d] = v[d] - centre[d];
-                    rotation.Apply(residual, rotated);
-                    factorChunk[i] = BinaryCodec.Encode(rotated, codeChunk.AsSpan(i * codeBytes, codeBytes));
-                    var int8 = vecChunk.AsSpan(i * dims, dims);
-                    if (rows[src].Int8 is { } carried)
+                    var first = block * 4;
+                    var m = System.Math.Min(4, count - first);
+                    var needsCodebook = false;
+                    for (var k = 0; k < m; k++)
                     {
-                        // Rows carried over by compaction keep their int8 vector: the codebook never changes, so
-                        // copying is exact (re-encoding the decoded vector would add a second rounding error).
-                        carried.CopyTo(int8);
-                        scaleChunk[i] = rows[src].Int8Scale;
-                        refChunk[i] = rows[src].Int8Ref;
+                        var src = order[start + first + k];
+                        rows[src].CopyVectorTo(s.Vector[k]);
+                        var centre = centroids[labels[src]];
+                        var v = s.Vector[k];
+                        var r = s.Residual[k];
+                        for (var d = 0; d < dims; d++)
+                            r[d] = v[d] - centre[d];
+                        needsCodebook |= rows[src].Source == null;
                     }
-                    else
+
+                    // A partial block repeats its last row; the extra results are discarded.
+                    int k1 = System.Math.Min(1, m - 1), k2 = System.Math.Min(2, m - 1), k3 = System.Math.Min(3, m - 1);
+                    rotation.Apply4(s.Residual[0], s.Residual[k1], s.Residual[k2], s.Residual[k3], s.Rotated[0], s.Rotated[1], s.Rotated[2], s.Rotated[3]);
+                    if (needsCodebook)
+                        codebook.Nearest4(s.Vector[0], s.Vector[k1], s.Vector[k2], s.Vector[k3], s.Nearest);
+                    for (var k = 0; k < m; k++)
                     {
-                        refChunk[i] = codebook.Encode(v, residual, int8, out scaleChunk[i]);
+                        var i = first + k;
+                        var src = order[start + i];
+                        factorChunk[i] = BinaryCodec.Encode(s.Rotated[k], codeChunk.AsSpan(i * codeBytes, codeBytes));
+                        var int8 = vecChunk.AsSpan(i * dims, dims);
+                        if (rows[src].Source is { } source)
+                        {
+                            // Rows carried over by compaction keep their int8 vector: the codebook never changes, so
+                            // copying is exact (re-encoding the decoded vector would add a second rounding error).
+                            source.CopyInt8(rows[src].SourceRow, int8, out scaleChunk[i], out refChunk[i]);
+                        }
+                        else
+                        {
+                            refChunk[i] = codebook.EncodeAt(s.Nearest[k], s.Vector[k], s.Residual[k], int8, out scaleChunk[i]);
+                        }
                     }
-                    return scratch;
+
+                    return s;
                 }, _ => { });
 
                 BinaryFiles.Append<byte>(codesFs, codeChunk.AsSpan(0, count * codeBytes));
@@ -202,6 +217,15 @@ internal static class SegmentBuilder
     }
 
     public static string SegmentDirectoryName(long segmentId) => $"seg-{segmentId:D8}";
+
+    /// <summary>Per-thread buffers for one block of four rows.</summary>
+    private sealed class BlockScratch(int dims)
+    {
+        public float[][] Vector { get; } = [new float[dims], new float[dims], new float[dims], new float[dims]];
+        public float[][] Residual { get; } = [new float[dims], new float[dims], new float[dims], new float[dims]];
+        public float[][] Rotated { get; } = [new float[dims], new float[dims], new float[dims], new float[dims]];
+        public int[] Nearest { get; } = new int[4];
+    }
 
     private static void WritePostings(string dir, IReadOnlyList<BuildRow> rows, int[] order, int n)
     {

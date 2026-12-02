@@ -60,6 +60,13 @@ public sealed record MadeleneIndexOptions
     /// </summary>
     public int RescorePoolPerLimit { get; init; } = 64;
 
+    /// <summary>
+    /// Pools of at least this many candidates ask the OS to read their int8 vectors in one batch before rescoring
+    /// (Windows; see <see cref="Storage.MemoryPrefetch"/>), so a cold query does not fault them in one by one. 0 turns
+    /// it off. Candidates are rescored in storage order either way.
+    /// </summary>
+    public int RescorePrefetchMinCandidates { get; init; } = 256;
+
     /// <summary>If a segment has this few rows matching the filter, scan them all instead of probing.</summary>
     public int ExactScanThreshold { get; init; } = 100_000;
 
@@ -148,7 +155,7 @@ public sealed record VectorIndexDefinition
             throw new ArgumentOutOfRangeException(nameof(Dimensions), Dimensions, "numDimensions must be between 8 and 8192.");
         if (Options.SealRows < 1 || Options.IvfMinRows < 2 || Options.MergeFactor < 2 || Options.MaxPendingSeals < 1 || Options.SealThreads < 1
             || Options.CompactionThreads < 0 || Options.FlatScanFraction is < 0 or > 1
-            || Options.ProbeDistanceRatio < 0 || Options.MaxProbeFraction < 0)
+            || Options.ProbeDistanceRatio < 0 || Options.MaxProbeFraction < 0 || Options.RescorePrefetchMinCandidates < 0)
             throw new ArgumentException("Invalid index options.");
     }
 
@@ -211,6 +218,7 @@ public sealed record VectorIndexDefinition
                 MinRescorePool = m["minRescorePool"]?.GetValue<int>() ?? options.MinRescorePool,
                 RescorePoolFraction = m["rescorePoolFraction"]?.GetValue<double>() ?? options.RescorePoolFraction,
                 RescorePoolPerLimit = m["rescorePoolPerLimit"]?.GetValue<int>() ?? options.RescorePoolPerLimit,
+                RescorePrefetchMinCandidates = m["rescorePrefetchMinCandidates"]?.GetValue<int>() ?? options.RescorePrefetchMinCandidates,
                 ReleaseMemoryAfterCompaction = m["releaseMemoryAfterCompaction"]?.GetValue<bool>() ?? options.ReleaseMemoryAfterCompaction,
                 CompactionGc = m["compactionGc"] is { } gc ? Enum.Parse<CompactionGcMode>(gc.GetValue<string>(), ignoreCase: true) : options.CompactionGc,
                 MergeFactor = m["mergeFactor"]?.GetValue<int>() ?? options.MergeFactor,
@@ -272,6 +280,7 @@ public sealed record VectorIndexDefinition
                 ["minRescorePool"] = Options.MinRescorePool,
                 ["rescorePoolFraction"] = Options.RescorePoolFraction,
                 ["rescorePoolPerLimit"] = Options.RescorePoolPerLimit,
+                ["rescorePrefetchMinCandidates"] = Options.RescorePrefetchMinCandidates,
                 ["releaseMemoryAfterCompaction"] = Options.ReleaseMemoryAfterCompaction,
                 ["compactionGc"] = Options.CompactionGc.ToString().ToLowerInvariant(),
                 ["mergeFactor"] = Options.MergeFactor,

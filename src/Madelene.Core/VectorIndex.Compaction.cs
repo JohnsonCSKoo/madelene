@@ -184,16 +184,14 @@ public sealed partial class VectorIndex
         {
             if (deleted.Get(row))
                 continue;
-            // Kept as int8 (768 B instead of 3 KB of floats): copied to the new segment as is, and decoded per row
-            // by the builder for clustering and the 1-bit code.
+            // The vector stays in the source segment's mapped files (no 768-byte copy per row): the builder copies its
+            // int8 payload to the new segment as is, and decodes it per row for clustering and the 1-bit code.
             var terms = termsPerRow[row];
             rows.Add(new BuildRow
             {
                 Id = seg.GetId(row),
-                Int8 = new ReadOnlySpan<sbyte>(seg.Vectors + (long)row * dims, dims).ToArray(),
-                Int8Scale = seg.Scales[row],
-                Int8Ref = seg.Refs[row],
-                Codebook = seg.Codebook,
+                Source = seg,
+                SourceRow = row,
                 NormalizeDecoded = Definition.Similarity == VectorSimilarity.Cosine,
                 Terms = terms == null ? [] : terms.ToArray(),
                 Time = seg.TimeAt(row),

@@ -81,6 +81,10 @@ internal sealed class RandomRotation
 
     public void Apply(ReadOnlySpan<float> x, Span<float> y) => VectorMath.MatVec(_matrix, x, y);
 
+    /// <summary>Rotates four vectors at once (~2× faster per vector than <see cref="Apply"/>, see <see cref="VectorMath.Dot4"/>).</summary>
+    public void Apply4(ReadOnlySpan<float> x0, ReadOnlySpan<float> x1, ReadOnlySpan<float> x2, ReadOnlySpan<float> x3,
+        Span<float> y0, Span<float> y1, Span<float> y2, Span<float> y3) => VectorMath.MatVec4(_matrix, x0, x1, x2, x3, y0, y1, y2, y3);
+
     private static double Gaussian(Random rng)
     {
         // Box-Muller

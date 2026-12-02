@@ -5,22 +5,21 @@ namespace Madelene.Storage;
 
 /// <summary>
 /// A row handed to the segment builder. The vector is either full precision (<see cref="Vector"/>, rows from the
-/// write buffer, already normalized for cosine indexes) or int8 with its scale and codebook reference
-/// (<see cref="Int8"/>, rows carried over by compaction, 4× smaller while a merge holds them in memory; copied to the
-/// new segment unchanged, and decoded and normalized on demand for clustering and the 1-bit code).
+/// write buffer, already normalized for cosine indexes) or a row of a source segment (<see cref="Source"/>, rows carried
+/// over by compaction: their int8 vector, scale and codebook reference are copied to the new segment unchanged, and
+/// decoded and normalized on demand for clustering and the 1-bit code). Carried rows read the source segment's mapped
+/// files, which compaction keeps open until the swap, instead of holding a 768-byte copy each on the heap.
 /// </summary>
 internal sealed class BuildRow
 {
     public required string Id { get; init; }
     public float[]? Vector { get; init; }
-    public sbyte[]? Int8 { get; init; }
-    public float Int8Scale { get; init; }
 
-    /// <summary>The int8 vector's <see cref="Madelene.Quantization.Int8Codebook"/> reference.</summary>
-    public byte Int8Ref { get; init; }
+    /// <summary>For a carried row: the segment it comes from (referenced by the compaction for the whole build).</summary>
+    public Segment? Source { get; init; }
 
-    /// <summary>The index codebook, to decode <see cref="Int8"/>.</summary>
-    public Madelene.Quantization.Int8Codebook? Codebook { get; init; }
+    /// <summary>For a carried row: its row in <see cref="Source"/>.</summary>
+    public int SourceRow { get; init; }
 
     /// <summary>Normalize the decoded int8 vector (cosine indexes).</summary>
     public bool NormalizeDecoded { get; init; }
@@ -40,7 +39,7 @@ internal sealed class BuildRow
             return;
         }
 
-        Codebook!.Decode(Int8Ref, Int8!, Int8Scale, destination);
+        Source!.DecodeVector(SourceRow, destination);
         if (NormalizeDecoded)
             Madelene.Numerics.VectorMath.NormalizeInPlace(destination);
     }

@@ -170,7 +170,18 @@ public sealed partial class VectorIndex
             var candidates = pool.ToDescending();
             rescored = candidates.Count;
             var rescoredScores = new float[candidates.Count];
-            Parallel.For(0, candidates.Count, i => rescoredScores[i] = RescoreInt8(candidates[i].Candidate, query, codeDots));
+            var storageOrder = StorageOrder(candidates, options.RescorePrefetchMinCandidates);
+            // Contiguous slices of the storage order per task, so each thread reads its vectors in ascending address order.
+            var slice = System.Math.Max(64, storageOrder.Length / (4 * Environment.ProcessorCount) + 1);
+            if (storageOrder.Length > 0)
+                Parallel.ForEach(Partitioner.Create(0, storageOrder.Length, slice), range =>
+            {
+                for (var j = range.Item1; j < range.Item2; j++)
+                {
+                    var i = storageOrder[j];
+                    rescoredScores[i] = RescoreInt8(candidates[i].Candidate, query, codeDots);
+                }
+            });
             for (var i = 0; i < candidates.Count; i++)
                 final.Add(rescoredScores[i], candidates[i].Candidate);
         }
@@ -404,6 +415,39 @@ public sealed partial class VectorIndex
         }
 
         return scored;
+    }
+
+    /// <summary>
+    /// The candidates' indexes in storage order (segment, row), and, for pools of at least
+    /// <paramref name="prefetchMin"/> candidates (0: never), a batched OS read-ahead of their int8 vectors.
+    /// </summary>
+    private static unsafe int[] StorageOrder(List<(Candidate Candidate, float Score)> candidates, int prefetchMin)
+    {
+        var n = candidates.Count;
+        var keys = new long[n];
+        var order = new int[n];
+        for (var i = 0; i < n; i++)
+        {
+            var c = candidates[i].Candidate;
+            keys[i] = (c.Segment!.Id << 31) | (uint)c.Row;
+            order[i] = i;
+        }
+
+        Array.Sort(keys, order);
+        if (prefetchMin > 0 && n >= prefetchMin)
+        {
+            var ranges = new (nint, int)[n];
+            for (var j = 0; j < n; j++)
+            {
+                var c = candidates[order[j]].Candidate;
+                var dims = c.Segment!.Dimensions;
+                ranges[j] = ((nint)(c.Segment.Vectors + (long)c.Row * dims), dims);
+            }
+
+            MemoryPrefetch.Prefetch(ranges);
+        }
+
+        return order;
     }
 
     /// <summary>

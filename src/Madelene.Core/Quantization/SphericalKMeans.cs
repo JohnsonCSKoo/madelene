@@ -66,39 +66,66 @@ internal static class SphericalKMeans
         return labels;
     }
 
-    /// <summary>Assigns <paramref name="count"/> points that <paramref name="load"/> writes into a per-thread buffer.</summary>
+    /// <summary>Assigns <paramref name="count"/> points that <paramref name="load"/> writes into per-thread buffers.</summary>
     public static int[] Assign(int count, int dims, Action<int, float[]> load, float[][] centroids, ParallelOptions? parallel = null)
     {
         var labels = new int[count];
-        Parallel.For(0, count, parallel ?? Indexing.DedicatedScheduler.SharedPool, () => new float[dims], (i, _, p) =>
+        Parallel.For(0, (count + 3) / 4, parallel ?? Indexing.DedicatedScheduler.SharedPool,
+            () => new[] { new float[dims], new float[dims], new float[dims], new float[dims] }, (block, _, p) =>
         {
-            load(i, p);
-            labels[i] = Nearest(p, centroids);
+            var first = block * 4;
+            var m = System.Math.Min(4, count - first);
+            for (var k = 0; k < m; k++)
+                load(first + k, p[k]);
+            NearestBlock(p, m, centroids, labels, first);
             return p;
         }, _ => { });
         return labels;
     }
 
-    private static int Nearest(float[] p, float[][] centroids)
+    /// <summary>
+    /// Labels points[0..m) (m ≤ 4) with their nearest centroid, written to labels[offset..]. Four points share each
+    /// centroid load (<see cref="VectorMath.Dot4"/>); missing points are padded with the last one and discarded.
+    /// Ties go to the lowest centroid index, as in a one-point scan.
+    /// </summary>
+    private static void NearestBlock(float[][] p, int m, float[][] centroids, int[] labels, int offset)
     {
-        var best = 0;
-        var bestScore = float.NegativeInfinity;
+        var p0 = p[0];
+        var p1 = m > 1 ? p[1] : p0;
+        var p2 = m > 2 ? p[2] : p1;
+        var p3 = m > 3 ? p[3] : p2;
+        Span<float> s = stackalloc float[4];
+        Span<float> bestScore = stackalloc float[4];
+        Span<int> best = stackalloc int[4];
+        bestScore.Fill(float.NegativeInfinity);
         for (var c = 0; c < centroids.Length; c++)
         {
-            var s = VectorMath.Dot(p, centroids[c]);
-            if (s > bestScore)
+            VectorMath.Dot4(centroids[c], p0, p1, p2, p3, s);
+            for (var k = 0; k < 4; k++)
             {
-                bestScore = s;
-                best = c;
+                if (s[k] > bestScore[k])
+                {
+                    bestScore[k] = s[k];
+                    best[k] = c;
+                }
             }
         }
 
-        return best;
+        for (var k = 0; k < m; k++)
+            labels[offset + k] = best[k];
     }
 
     private static void AssignInto(IReadOnlyList<float[]> points, float[][] centroids, int[] labels, ParallelOptions parallel)
     {
-        Parallel.For(0, points.Count, parallel, i => labels[i] = Nearest(points[i], centroids));
+        Parallel.For(0, (points.Count + 3) / 4, parallel, block =>
+        {
+            var first = block * 4;
+            var m = System.Math.Min(4, points.Count - first);
+            var p = new float[m][];
+            for (var k = 0; k < m; k++)
+                p[k] = points[first + k];
+            NearestBlock(p, m, centroids, labels, first);
+        });
     }
 
     private static float[] Normalized(float[] v)

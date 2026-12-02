@@ -54,6 +54,70 @@ public sealed class QuantizationTests
         Assert.InRange(std, 0.015, 0.035);
     }
 
+    [Theory]
+    [InlineData(768)]
+    [InlineData(64)]
+    [InlineData(37)]
+    [InlineData(5)]
+    public void BlockedKernelsMatchPlainDotProducts(int dims)
+    {
+        var rng = new Random(dims);
+        float[] Rand() => Enumerable.Range(0, dims).Select(_ => (float)(rng.NextDouble() * 2 - 1)).ToArray();
+        static double Exact(float[] a, float[] b) => a.Zip(b).Sum(p => (double)p.First * p.Second);
+        var shared = Rand();
+        var p = Enumerable.Range(0, 4).Select(_ => Rand()).ToArray();
+        var r = new float[4];
+        VectorMath.Dot4(shared, p[0], p[1], p[2], p[3], r);
+        for (var k = 0; k < 4; k++)
+            Assert.Equal(Exact(shared, p[k]), r[k], 1e-3);
+
+        var q = Rand();
+        var int8 = Enumerable.Range(0, dims).Select(_ => (sbyte)rng.Next(-127, 128)).ToArray();
+        var expected = q.Zip(int8).Sum(t => (double)t.First * t.Second);
+        Assert.Equal(expected, VectorMath.DotInt8(q, int8), System.Math.Max(1e-3, System.Math.Abs(expected) * 1e-5));
+
+        var matrix = Enumerable.Range(0, dims * dims).Select(_ => (float)(rng.NextDouble() * 2 - 1)).ToArray();
+        var y = Enumerable.Range(0, 4).Select(_ => new float[dims]).ToArray();
+        VectorMath.MatVec4(matrix, p[0], p[1], p[2], p[3], y[0], y[1], y[2], y[3]);
+        var single = new float[dims];
+        for (var k = 0; k < 4; k++)
+        {
+            VectorMath.MatVec(matrix, p[k], single);
+            for (var d = 0; d < dims; d++)
+                Assert.Equal(single[d], y[k][d], 1e-3);
+        }
+    }
+
+    [Fact]
+    public void BlockedAssignmentMatchesNearestCentroid()
+    {
+        var rng = new Random(5);
+        const int dims = 48;
+        float[] Rand() => TestData.Normalize(Enumerable.Range(0, dims).Select(_ => (float)(rng.NextDouble() * 2 - 1)).ToArray());
+        var centroids = Enumerable.Range(0, 37).Select(_ => Rand()).ToArray();
+        var points = Enumerable.Range(0, 1_003).Select(_ => Rand()).ToArray(); // not a multiple of 4
+        var labels = SphericalKMeans.Assign(points, centroids);
+        var loaded = SphericalKMeans.Assign(points.Length, dims, (i, buffer) => points[i].CopyTo(buffer, 0), centroids);
+        for (var i = 0; i < points.Length; i++)
+        {
+            var best = Enumerable.Range(0, centroids.Length).MaxBy(c => centroids[c].Zip(points[i]).Sum(t => (double)t.First * t.Second));
+            Assert.Equal(best, labels[i]);
+            Assert.Equal(best, loaded[i]);
+        }
+    }
+
+    [Fact]
+    public unsafe void PrefetchAcceptsScatteredAndOverlappingRanges()
+    {
+        var buffer = new byte[1 << 20];
+        fixed (byte* p = buffer)
+        {
+            var ranges = new (nint, int)[] { ((nint)p, 768), ((nint)(p + 100), 768), ((nint)(p + 8192), 768), ((nint)(p + 500_000), 768) };
+            Madelene.Storage.MemoryPrefetch.Prefetch(ranges);
+            Madelene.Storage.MemoryPrefetch.Prefetch([]);
+        }
+    }
+
     [Fact]
     public void Int8RoundTripIsClose()
     {

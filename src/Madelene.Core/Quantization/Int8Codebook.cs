@@ -19,13 +19,21 @@ internal sealed class Int8Codebook
     public const byte None = 255;
 
     public const int MaxEntries = 255;
+
+    /// <summary>
+    /// Entries trained. Offline (2M DataComp images) 64, 256 and 1,024 entries are within 0.003 tie-aware recall of
+    /// each other, while assigning every sealed row to its nearest entry costs entries × dims multiply-adds, so a
+    /// moderate size keeps seals cheap. The format allows up to <see cref="MaxEntries"/>.
+    /// </summary>
+    public const int TrainEntries = 128;
     public const string FileName = "codebook.f32";
 
     /// <summary>The first seal with at least this many rows trains the codebook; smaller seals before it store plain int8.</summary>
     public const int MinTrainRows = 4_096;
 
-    private const int SamplePerEntry = 128;
-    private const int RowsPerEntry = 64;
+    private const int SamplePerEntry = 64;
+    private const int RowsPerEntry = 32;
+    private const int TrainIterations = 6;
 
     /// <summary>No codebook yet: every row is stored as plain int8.</summary>
     public static Int8Codebook Empty(int dimensions) => new(dimensions, []);
@@ -49,8 +57,8 @@ internal sealed class Int8Codebook
     /// <summary>Spherical k-means over the rows' vectors (full precision: the first seal's rows come from the write buffer).</summary>
     public static Int8Codebook Train(IReadOnlyList<float[]> vectors, int dimensions, int seed, ParallelOptions? parallel = null)
     {
-        var k = System.Math.Clamp(vectors.Count / RowsPerEntry, 1, MaxEntries);
-        var centroids = SphericalKMeans.Train(vectors, k, iterations: 10, maxSample: k * SamplePerEntry, seed, parallel);
+        var k = System.Math.Clamp(vectors.Count / RowsPerEntry, 1, TrainEntries);
+        var centroids = SphericalKMeans.Train(vectors, k, TrainIterations, maxSample: k * SamplePerEntry, seed, parallel);
         var flat = new float[centroids.Length * dimensions];
         for (var c = 0; c < centroids.Length; c++)
             centroids[c].CopyTo(flat, c * dimensions);
@@ -86,24 +94,45 @@ internal sealed class Int8Codebook
     /// </summary>
     public byte Encode(ReadOnlySpan<float> vector, Span<float> scratch, Span<sbyte> output, out float scale)
     {
-        if (Count == 0)
+        Span<int> nearest = stackalloc int[4];
+        Nearest4(vector, vector, vector, vector, nearest);
+        return EncodeAt(nearest[0], vector, scratch, output, out scale);
+    }
+
+    /// <summary>
+    /// The nearest centroid of each of four vectors (pass a vector more than once to fill a block), or -1 without a
+    /// codebook. Four vectors share each centroid load (<see cref="VectorMath.Dot4"/>); ties go to the lowest index.
+    /// </summary>
+    public void Nearest4(ReadOnlySpan<float> v0, ReadOnlySpan<float> v1, ReadOnlySpan<float> v2, ReadOnlySpan<float> v3, Span<int> nearest)
+    {
+        Span<float> s = stackalloc float[4];
+        Span<float> bestScore = stackalloc float[4];
+        bestScore.Fill(float.NegativeInfinity);
+        nearest[..4].Fill(-1);
+        for (var c = 0; c < Count; c++)
+        {
+            VectorMath.Dot4(Centroid(c), v0, v1, v2, v3, s);
+            for (var k = 0; k < 4; k++)
+            {
+                if (s[k] > bestScore[k])
+                {
+                    bestScore[k] = s[k];
+                    nearest[k] = c;
+                }
+            }
+        }
+    }
+
+    /// <summary>Encodes <paramref name="vector"/> relative to centroid <paramref name="nearest"/> (from <see cref="Nearest4"/>).</summary>
+    public byte EncodeAt(int nearest, ReadOnlySpan<float> vector, Span<float> scratch, Span<sbyte> output, out float scale)
+    {
+        if (nearest < 0)
         {
             scale = Int8Codec.Encode(vector, output);
             return None;
         }
 
-        var best = 0;
-        var bestScore = float.NegativeInfinity;
-        for (var c = 0; c < Count; c++)
-        {
-            var s = VectorMath.Dot(vector, Centroid(c));
-            if (s > bestScore)
-            {
-                bestScore = s;
-                best = c;
-            }
-        }
-
+        var best = nearest;
         var centre = Centroid(best);
         float maxResidual = 0, maxVector = 0;
         for (var d = 0; d < vector.Length; d++)
