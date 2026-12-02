@@ -50,9 +50,12 @@ public sealed partial class VectorIndex
         var options = Definition.Options;
         var plan = new List<Segment[]>();
         var segments = _state.Segments;
-        foreach (var bucket in segments.GroupBy(s => s.Meta.Bucket))
+        // In bucket and segment-id order, not publish order: parallel sealers publish in any order, and a merge's
+        // input order (k-means sample) and new segment id (k-means seed) would vary with it. This way the same
+        // writes compact to the same index, whatever the thread timing.
+        foreach (var bucket in segments.GroupBy(s => s.Meta.Bucket).OrderBy(b => b.Key))
         {
-            var members = bucket.ToArray();
+            var members = bucket.OrderBy(s => s.Id).ToArray();
             if (members.Length >= options.MergeFactor || (force && members.Length > 1))
             {
                 plan.Add(members);
