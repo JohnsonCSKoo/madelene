@@ -124,6 +124,44 @@ public sealed class Bitset
         return count;
     }
 
+    /// <summary>
+    /// Writes the indexes of the set bits in [<paramref name="position"/>, <paramref name="end"/>) to
+    /// <paramref name="rows"/>, at most rows.Length of them, a 64-bit word at a time (clear words cost one load), and
+    /// moves <paramref name="position"/> past the last one written (to <paramref name="end"/> when none are left).
+    /// Returns how many were written; fewer than rows.Length only when the range is done.
+    /// </summary>
+    internal int CollectSet(ref int position, int end, Span<int> rows)
+    {
+        var n = 0;
+        var p = position;
+        while (p < end)
+        {
+            var w = p >> 6;
+            var wordEnd = System.Math.Min(end, (w + 1) << 6);
+            var bits = _words[w] & (~0UL << (p & 63));
+            if ((wordEnd & 63) != 0)
+                bits &= (1UL << (wordEnd & 63)) - 1;
+            while (bits != 0)
+            {
+                if (n == rows.Length)
+                {
+                    position = p;
+                    return n;
+                }
+
+                var row = (w << 6) + BitOperations.TrailingZeroCount(bits);
+                rows[n++] = row;
+                p = row + 1;
+                bits &= bits - 1;
+            }
+
+            p = wordEnd;
+        }
+
+        position = p;
+        return n;
+    }
+
     public IEnumerable<int> EnumerateSet()
     {
         for (var wi = 0; wi < _words.Length; wi++)

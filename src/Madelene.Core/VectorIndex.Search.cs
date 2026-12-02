@@ -136,24 +136,27 @@ public sealed partial class VectorIndex
         var planMs = phase.Elapsed.TotalMilliseconds;
         phase.Restart();
 
-        // ---- stage 1: score codes (or int8 when exact) across all work items in parallel
-        var pool = new TopK(poolSize);
+        // ---- stage 1: score codes (or int8 when exact) across all work items in parallel. Rows are keyed by plan
+        // order (work item, row), which breaks ties at the pool boundary deterministically.
+        var pool = new ScanPool(poolSize);
         long scored = 0;
-        var sync = new object();
-        Parallel.ForEach(work, () => (Top: new TopK(poolSize), Scored: 0L), (item, _, local) =>
+        Parallel.ForEach(work, () => (Pool: pool.CreateLocal(), Scored: 0L), (item, _, index, local) =>
         {
+            var itemKey = index << 32;
             local.Scored += request.Exact
-                ? ScanExact(item, query, codeDots, local.Top)
-                : ScanCodes(item, lut, querySum, local.Top);
+                ? ScanExact(item, itemKey, query, codeDots, pool, local.Pool)
+                : ScanCodes(item, itemKey, lut, querySum, pool, local.Pool);
             return local;
         }, local =>
         {
-            lock (sync)
-            {
-                pool.Merge(local.Top);
-                scored += local.Scored;
-            }
+            pool.Complete(local.Pool);
+            Interlocked.Add(ref scored, local.Scored);
         });
+
+        var (poolKeys, poolScores) = pool.Select();
+        var candidates = new List<(Candidate Candidate, float Score)>(poolKeys.Length);
+        for (var i = 0; i < poolKeys.Length; i++)
+            candidates.Add((new Candidate(work[(int)(poolKeys[i] >> 32)].Segment, (int)poolKeys[i], null), poolScores[i]));
 
         var scanMs = phase.Elapsed.TotalMilliseconds;
         phase.Restart();
@@ -163,11 +166,11 @@ public sealed partial class VectorIndex
         var rescored = 0;
         if (request.Exact)
         {
-            final.Merge(pool);
+            foreach (var (candidate, score) in candidates)
+                final.Add(score, candidate);
         }
         else
         {
-            var candidates = pool.ToDescending();
             rescored = candidates.Count;
             var rescoredScores = new float[candidates.Count];
             var storageOrder = StorageOrder(candidates, options.RescorePrefetchMinCandidates);
@@ -376,42 +379,78 @@ public sealed partial class VectorIndex
         }
     }
 
-    private static unsafe long ScanCodes(WorkItem item, float[] lut, float querySum, TopK top)
+    /// <summary>Rows of a work item fetched per batch (set bits of the mask, or every row).</summary>
+    private const int RowBatch = 256;
+
+    /// <summary>Fills <paramref name="rows"/> with the item's next rows from <paramref name="position"/>: the mask's
+    /// set bits a word at a time, or consecutive rows without a mask. Returns the count (0: done).</summary>
+    private static int NextRows(WorkItem item, ref int position, Span<int> rows)
+    {
+        if (item.Mask != null)
+            return item.Mask.CollectSet(ref position, item.End, rows);
+        var count = System.Math.Min(rows.Length, item.End - position);
+        for (var i = 0; i < count; i++)
+            rows[i] = position + i;
+        position += count;
+        return count;
+    }
+
+    private static unsafe long ScanCodes(WorkItem item, long itemKey, float[] lut, float querySum, ScanPool pool, ScanPool.Local local)
     {
         var seg = item.Segment;
         var codeBytes = seg.CodeBytes;
         var codes = seg.CodesPointer;
         var factors = seg.Factors;
-        var mask = item.Mask;
+        Span<int> rows = stackalloc int[RowBatch];
         long scored = 0;
+        var min = System.Math.Max(local.Floor, pool.Floor);
+        var position = item.Start;
         fixed (float* table = lut)
         {
-            for (var row = item.Start; row < item.End; row++)
+            int count;
+            while ((count = NextRows(item, ref position, rows)) > 0)
             {
-                if (mask != null && !mask.Get(row))
-                    continue;
-                scored++;
-                var setSum = BinaryCodec.SumSetBits(codes + (long)row * codeBytes, codeBytes, table);
-                var estimate = item.CentreDot + factors[row] * (2f * setSum - querySum);
-                if (estimate > top.MinScore)
-                    top.Add(estimate, new Candidate(seg, row, null));
+                scored += count;
+                for (var i = 0; i < count; i++)
+                {
+                    var row = rows[i];
+                    var setSum = BinaryCodec.SumSetBits(codes + (long)row * codeBytes, codeBytes, table);
+                    var estimate = item.CentreDot + factors[row] * (2f * setSum - querySum);
+                    if (estimate >= min) // false for NaN
+                    {
+                        if (local.Add(estimate, itemKey | (uint)row))
+                            pool.Raise(local.Floor);
+                        min = System.Math.Max(local.Floor, pool.Floor);
+                    }
+                }
             }
         }
 
         return scored;
     }
 
-    private static unsafe long ScanExact(WorkItem item, float[] query, float[] codeDots, TopK top)
+    private static long ScanExact(WorkItem item, long itemKey, float[] query, float[] codeDots, ScanPool pool, ScanPool.Local local)
     {
         var seg = item.Segment;
-        var mask = item.Mask;
+        Span<int> rows = stackalloc int[RowBatch];
         long scored = 0;
-        for (var row = item.Start; row < item.End; row++)
+        var min = System.Math.Max(local.Floor, pool.Floor);
+        var position = item.Start;
+        int count;
+        while ((count = NextRows(item, ref position, rows)) > 0)
         {
-            if (mask != null && !mask.Get(row))
-                continue;
-            scored++;
-            top.Add(RescoreInt8(new Candidate(seg, row, null), query, codeDots), new Candidate(seg, row, null));
+            scored += count;
+            for (var i = 0; i < count; i++)
+            {
+                var row = rows[i];
+                var score = RescoreInt8(new Candidate(seg, row, null), query, codeDots);
+                if (score >= min)
+                {
+                    if (local.Add(score, itemKey | (uint)row))
+                        pool.Raise(local.Floor);
+                    min = System.Math.Max(local.Floor, pool.Floor);
+                }
+            }
         }
 
         return scored;
