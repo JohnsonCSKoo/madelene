@@ -223,6 +223,8 @@ public sealed partial class VectorIndex
                         Definition, _rotation, s_sealScheduler.Value.ParallelOptions);
                     created.Add(Segment.Open(dir, tombstoneGeneration: 0));
                 }
+
+                FaultInjection.Hit("seal.before-publish");
             }
             catch (Exception ex)
             {
@@ -239,7 +241,6 @@ public sealed partial class VectorIndex
                 continue;
             }
 
-            FaultInjection.Hit("seal.before-publish");
             lock (_writeLock)
             {
                 if (_disposed)
