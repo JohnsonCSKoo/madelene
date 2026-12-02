@@ -62,10 +62,11 @@ public sealed record MadeleneIndexOptions
 
     /// <summary>
     /// Pools of at least this many candidates ask the OS to read their int8 vectors in one batch before rescoring
-    /// (Windows; see <see cref="Storage.MemoryPrefetch"/>), so a cold query does not fault them in one by one. 0 turns
-    /// it off. Candidates are rescored in storage order either way.
+    /// (Windows; see <see cref="Storage.MemoryPrefetch"/>). 0 (the default) turns it off. Candidates are rescored in
+    /// storage order either way. Off by default because it measured slower at 100M on NVMe: with a 10,000-candidate
+    /// pool, cold rescoring took 60 ms with the prefetch and 36 ms without, and warm rescoring took 3.0 ms and 0.9 ms.
     /// </summary>
-    public int RescorePrefetchMinCandidates { get; init; } = 256;
+    public int RescorePrefetchMinCandidates { get; init; }
 
     /// <summary>If a segment has this few rows matching the filter, scan them all instead of probing.</summary>
     public int ExactScanThreshold { get; init; } = 100_000;
