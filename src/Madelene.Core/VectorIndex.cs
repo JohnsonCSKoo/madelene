@@ -23,15 +23,24 @@ public sealed partial class VectorIndex : IDisposable
     private readonly object _writeLock = new();
     private readonly object _compactLock = new();
     private readonly RandomRotation _rotation;
+    private readonly object _codebookLock = new();
+    private readonly Int8Codebook _noCodebook;
+    private volatile Int8Codebook _codebook;
+
+    /// <summary>A seal job has been chosen to train the codebook (or it exists). Guarded by <c>_writeLock</c>.</summary>
+    private bool _codebookPlanned;
     private readonly Manifest _manifest;
     private volatile IndexState _state;
     private volatile bool _disposed;
 
-    private VectorIndex(string directory, VectorIndexDefinition definition, RandomRotation rotation, Manifest manifest, Segment[] segments)
+    private VectorIndex(string directory, VectorIndexDefinition definition, RandomRotation rotation, Int8Codebook codebook, Manifest manifest, Segment[] segments)
     {
         Directory = directory;
         Definition = definition;
         _rotation = rotation;
+        _codebook = codebook;
+        _noCodebook = Int8Codebook.Empty(definition.Dimensions);
+        _codebookPlanned = codebook.Count > 0;
         _manifest = manifest;
         _state = new IndexState(segments, new MemTable(), []);
     }
@@ -56,20 +65,21 @@ public sealed partial class VectorIndex : IDisposable
         BinaryFiles.WriteDurable(Path.Combine(directory, DefinitionFile), System.Text.Encoding.UTF8.GetBytes(definition.ToJson()));
         var manifest = new Manifest();
         manifest.Save(directory);
-        return new VectorIndex(directory, definition, rotation, manifest, []);
+        return new VectorIndex(directory, definition, rotation, Int8Codebook.Empty(definition.Dimensions), manifest, []);
     }
 
     public static VectorIndex Open(string directory, string name)
     {
         var definition = VectorIndexDefinition.FromJson(name, File.ReadAllText(Path.Combine(directory, DefinitionFile)));
         var rotation = RandomRotation.Load(Path.Combine(directory, RotationFile), definition.Dimensions);
+        var codebook = Int8Codebook.Load(directory, definition.Dimensions) ?? Int8Codebook.Empty(definition.Dimensions);
         var manifest = Manifest.LoadOrCreate(directory);
         CollectGarbage(directory, manifest);
         var segments = new List<Segment>();
         try
         {
             foreach (var s in manifest.Segments)
-                segments.Add(Segment.Open(Path.Combine(directory, SegmentBuilder.SegmentDirectoryName(s.Id)), s.TombstoneGeneration));
+                segments.Add(Segment.Open(Path.Combine(directory, SegmentBuilder.SegmentDirectoryName(s.Id)), s.TombstoneGeneration, codebook));
         }
         catch
         {
@@ -78,7 +88,7 @@ public sealed partial class VectorIndex : IDisposable
             throw;
         }
 
-        return new VectorIndex(directory, definition, rotation, manifest, segments.ToArray());
+        return new VectorIndex(directory, definition, rotation, codebook, manifest, segments.ToArray());
     }
 
     // ------------------------------------------------------------------ writes
@@ -405,6 +415,40 @@ public sealed partial class VectorIndex : IDisposable
     /// process holds open (an antivirus scan of a fresh file, a backup agent) is left for the next open instead of
     /// failing this one. A failed open marks the index as failed, and the host would rebuild it from scratch.
     /// </summary>
+    /// <summary>
+    /// The codebook a seal encodes with. It is trained from the rows (full precision, straight from the write buffer)
+    /// of the first seal with at least <see cref="Int8Codebook.MinTrainRows"/> rows, and saved before any segment
+    /// refers to it; it never changes afterwards, so compaction can copy int8 vectors (see <see cref="Int8Codebook"/>).
+    /// Seals created after the training seal wait for it; seals created before it store plain int8.
+    /// </summary>
+    private Int8Codebook CodebookForSeal(CodebookRole role, IEnumerable<BuildRow> rows, ParallelOptions parallel)
+    {
+        if (role == CodebookRole.None)
+            return _noCodebook;
+        lock (_codebookLock)
+        {
+            if (role == CodebookRole.Train && _codebook.Count == 0)
+            {
+                // Retried after a failure, a training seal finds the codebook it already saved (above) instead.
+                var vectors = rows.Select(r => r.Vector ?? throw new InvalidOperationException("Seal rows carry full-precision vectors.")).ToList();
+                var codebook = Int8Codebook.Train(vectors, Definition.Dimensions, unchecked(Definition.Options.RotationSeed * 7919 + 101), parallel);
+                codebook.Save(Directory);
+                _codebook = codebook;
+                Monitor.PulseAll(_codebookLock);
+            }
+
+            // The training seal is claimed before any later seal (seals are claimed in order), so this ends unless it
+            // fails, in which case it is retried like any seal.
+            while (_codebook.Count == 0)
+            {
+                ThrowIfDisposed();
+                Monitor.Wait(_codebookLock, TimeSpan.FromSeconds(1));
+            }
+
+            return _codebook;
+        }
+    }
+
     private static void CollectGarbage(string directory, Manifest manifest)
     {
         var live = manifest.Segments.ToDictionary(s => SegmentBuilder.SegmentDirectoryName(s.Id), s => s.TombstoneGeneration);

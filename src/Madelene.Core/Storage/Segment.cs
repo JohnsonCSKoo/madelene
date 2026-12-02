@@ -14,6 +14,7 @@ internal sealed unsafe class Segment : IDisposable
     private readonly MappedFile _factors;
     private readonly MappedFile _vectors;
     private readonly MappedFile _scales;
+    private readonly MappedFile _refs;
     private readonly MappedFile? _time;
     private readonly MappedFile _idData;
     private readonly MappedFile _idOffsets;
@@ -30,10 +31,13 @@ internal sealed unsafe class Segment : IDisposable
     private bool _retired;
     private int _deleted;
 
-    private Segment(string directory, SegmentMeta meta, long tombstoneGeneration)
+    private Segment(string directory, SegmentMeta meta, long tombstoneGeneration, Madelene.Quantization.Int8Codebook codebook)
     {
         Directory = directory;
         Meta = meta;
+        Codebook = codebook;
+        if (meta.CodebookEntries > codebook.Count)
+            throw new InvalidDataException($"Segment '{directory}' was built with a {meta.CodebookEntries}-entry codebook, but the index has {codebook.Count} ({Madelene.Quantization.Int8Codebook.FileName} missing or replaced).");
         Validate(directory, meta);
         TombstoneGeneration = tombstoneGeneration;
         if (tombstoneGeneration > 0)
@@ -60,6 +64,7 @@ internal sealed unsafe class Segment : IDisposable
         _factors = new MappedFile(File(SegmentFileNames.Factors));
         _vectors = new MappedFile(File(SegmentFileNames.Vectors));
         _scales = new MappedFile(File(SegmentFileNames.Scales));
+        _refs = new MappedFile(File(SegmentFileNames.Refs));
         _time = meta.HasTime ? new MappedFile(File(SegmentFileNames.Time)) : null;
         _idData = new MappedFile(File(SegmentFileNames.IdData));
         _idOffsets = new MappedFile(File(SegmentFileNames.IdOffsets));
@@ -130,6 +135,7 @@ internal sealed unsafe class Segment : IDisposable
             (SegmentFileNames.Factors, rows * 4),
             (SegmentFileNames.Vectors, rows * dims),
             (SegmentFileNames.Scales, rows * 4),
+            (SegmentFileNames.Refs, rows),
             (SegmentFileNames.IdOffsets, (rows + 1) * 8),
             (SegmentFileNames.IdHashes, rows * 8),
             (SegmentFileNames.IdHashRows, rows * 4),
@@ -152,8 +158,8 @@ internal sealed unsafe class Segment : IDisposable
         }
     }
 
-    public static Segment Open(string directory, long tombstoneGeneration) =>
-        new(directory, SegmentMeta.Load(Path.Combine(directory, SegmentFileNames.Meta)), tombstoneGeneration);
+    public static Segment Open(string directory, long tombstoneGeneration, Madelene.Quantization.Int8Codebook codebook) =>
+        new(directory, SegmentMeta.Load(Path.Combine(directory, SegmentFileNames.Meta)), tombstoneGeneration, codebook);
 
     public string Directory { get; }
     public SegmentMeta Meta { get; }
@@ -183,6 +189,19 @@ internal sealed unsafe class Segment : IDisposable
     public float* Factors => _factors.As<float>();
     public sbyte* Vectors => _vectors.As<sbyte>();
     public float* Scales => _scales.As<float>();
+
+    /// <summary>Per row: the int8 vector's codebook reference.</summary>
+    public byte* Refs => _refs.As<byte>();
+
+    /// <summary>The index codebook the int8 vectors are relative to.</summary>
+    public Madelene.Quantization.Int8Codebook Codebook { get; }
+
+    /// <summary>Decodes the row's int8 vector (codebook centroid + residual; not renormalized).</summary>
+    public void DecodeVector(int row, Span<float> destination)
+    {
+        var dims = Dimensions;
+        Codebook.Decode(Refs[row], new ReadOnlySpan<sbyte>(Vectors + (long)row * dims, dims), Scales[row], destination);
+    }
     public long* Times => _time != null ? _time.As<long>() : null;
 
     public long TimeAt(int row) => _time != null ? Times[row] : long.MinValue;
@@ -368,6 +387,7 @@ internal sealed unsafe class Segment : IDisposable
         _factors?.Dispose();
         _vectors?.Dispose();
         _scales?.Dispose();
+        _refs?.Dispose();
         _time?.Dispose();
         _idData?.Dispose();
         _idOffsets?.Dispose();

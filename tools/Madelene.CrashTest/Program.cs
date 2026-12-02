@@ -391,9 +391,7 @@ internal static class Parent
                 if (seg.Tombstones.Get(r))
                     continue;
                 var v = new float[dims];
-                var scale = seg.Scales[r];
-                for (var d = 0; d < dims; d++)
-                    v[d] = scale * seg.Vectors[(long)r * dims + d];
+                seg.DecodeVector(r, v);
                 rows.Add((seg.GetId(r), v));
             }
         }

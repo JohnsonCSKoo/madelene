@@ -1,4 +1,5 @@
 using Madelene.Indexing;
+using Madelene.Quantization;
 using Madelene.Storage;
 
 namespace Madelene;
@@ -39,12 +40,28 @@ public sealed partial class VectorIndex
     private Exception? _sealFailure;
     private DedicatedScheduler? _compactionScheduler;
 
-    private sealed class SealJob(long seq, MemTable frozen, List<SealGroup> groups)
+    private sealed class SealJob(long seq, MemTable frozen, List<SealGroup> groups, CodebookRole codebook)
     {
         public long Seq { get; } = seq;
         public MemTable Frozen { get; } = frozen;
         public List<SealGroup> Groups { get; } = groups;
         public bool Claimed { get; set; }
+
+        /// <summary>Fixed when the job is created, so the index's bytes don't depend on which sealer runs first.</summary>
+        public CodebookRole Codebook { get; } = codebook;
+    }
+
+    /// <summary>How a seal encodes its int8 vectors (see <see cref="Int8Codebook"/>).</summary>
+    private enum CodebookRole
+    {
+        /// <summary>Before the codebook exists: plain int8.</summary>
+        None,
+
+        /// <summary>The first seal with enough rows: trains the codebook from its rows, then uses it.</summary>
+        Train,
+
+        /// <summary>Every later seal: uses the codebook (waiting for the training seal if it is still running).</summary>
+        Use,
     }
 
     private sealed record SealGroup(long SegmentId, long Bucket, List<MemRow> Rows);
@@ -96,7 +113,14 @@ public sealed partial class VectorIndex
             .OrderBy(g => g.Key)
             .Select(g => new SealGroup(_manifest.NextSegmentId++, g.Key, g.ToList()))
             .ToList();
-        _pendingSeals.Add(new SealJob(_nextSealSeq++, frozen, groups));
+        var role = CodebookRole.Use;
+        if (!_codebookPlanned)
+        {
+            role = groups.Sum(g => g.Rows.Count) >= Int8Codebook.MinTrainRows ? CodebookRole.Train : CodebookRole.None;
+            _codebookPlanned = role == CodebookRole.Train;
+        }
+
+        _pendingSeals.Add(new SealJob(_nextSealSeq++, frozen, groups, role));
         // Start another sealer while there are more unclaimed seals than idle sealers (sealers only exit on Dispose).
         var unclaimed = _pendingSeals.Count(j => !j.Claimed);
         var idle = _sealers.Count - _pendingSeals.Count(j => j.Claimed);
@@ -217,11 +241,13 @@ public sealed partial class VectorIndex
             var created = new List<Segment>();
             try
             {
-                foreach (var group in job.Groups)
+                var groups = job.Groups.Select(g => (Group: g, Rows: g.Rows.Select(r => r.ToBuildRow()).ToList())).ToList();
+                var codebook = CodebookForSeal(job.Codebook, groups.SelectMany(g => g.Rows), s_sealScheduler.Value.ParallelOptions);
+                foreach (var (group, rows) in groups)
                 {
-                    var dir = SegmentBuilder.Build(Directory, group.SegmentId, group.Bucket, group.Rows.Select(r => r.ToBuildRow()).ToList(),
-                        Definition, _rotation, s_sealScheduler.Value.ParallelOptions);
-                    created.Add(Segment.Open(dir, tombstoneGeneration: 0));
+                    var dir = SegmentBuilder.Build(Directory, group.SegmentId, group.Bucket, rows,
+                        Definition, _rotation, codebook, s_sealScheduler.Value.ParallelOptions);
+                    created.Add(Segment.Open(dir, tombstoneGeneration: 0, codebook));
                 }
 
                 FaultInjection.Hit("seal.before-publish");

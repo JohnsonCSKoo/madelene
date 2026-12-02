@@ -82,6 +82,7 @@ public sealed partial class VectorIndex
         _rotation.Apply(query, rotated);
         var lut = new float[BinaryCodec.CodeBytes(Definition.Dimensions) * 256];
         var querySum = BinaryCodec.BuildLookup(rotated, lut);
+        var codeDots = _codebook.QueryDots(query);
 
         var phase = Stopwatch.StartNew();
 
@@ -142,7 +143,7 @@ public sealed partial class VectorIndex
         Parallel.ForEach(work, () => (Top: new TopK(poolSize), Scored: 0L), (item, _, local) =>
         {
             local.Scored += request.Exact
-                ? ScanExact(item, query, local.Top)
+                ? ScanExact(item, query, codeDots, local.Top)
                 : ScanCodes(item, lut, querySum, local.Top);
             return local;
         }, local =>
@@ -169,7 +170,7 @@ public sealed partial class VectorIndex
             var candidates = pool.ToDescending();
             rescored = candidates.Count;
             var rescoredScores = new float[candidates.Count];
-            Parallel.For(0, candidates.Count, i => rescoredScores[i] = RescoreInt8(candidates[i].Candidate, query));
+            Parallel.For(0, candidates.Count, i => rescoredScores[i] = RescoreInt8(candidates[i].Candidate, query, codeDots));
             for (var i = 0; i < candidates.Count; i++)
                 final.Add(rescoredScores[i], candidates[i].Candidate);
         }
@@ -389,7 +390,7 @@ public sealed partial class VectorIndex
         return scored;
     }
 
-    private static unsafe long ScanExact(WorkItem item, float[] query, TopK top)
+    private static unsafe long ScanExact(WorkItem item, float[] query, float[] codeDots, TopK top)
     {
         var seg = item.Segment;
         var mask = item.Mask;
@@ -399,18 +400,23 @@ public sealed partial class VectorIndex
             if (mask != null && !mask.Get(row))
                 continue;
             scored++;
-            top.Add(RescoreInt8(new Candidate(seg, row, null), query), new Candidate(seg, row, null));
+            top.Add(RescoreInt8(new Candidate(seg, row, null), query, codeDots), new Candidate(seg, row, null));
         }
 
         return scored;
     }
 
-    private static unsafe float RescoreInt8(Candidate candidate, float[] query)
+    /// <summary>
+    /// q·x = q·c + q·(x − c): the int8 vector holds the residual from codebook centroid c (<paramref name="codeDots"/>
+    /// holds q·c per reference, 0 for a plain int8 row).
+    /// </summary>
+    private static unsafe float RescoreInt8(Candidate candidate, float[] query, float[] codeDots)
     {
         var seg = candidate.Segment!;
         var dims = seg.Dimensions;
-        var vector = new ReadOnlySpan<sbyte>(seg.Vectors + (long)candidate.Row * dims, dims);
-        return seg.Scales[candidate.Row] * VectorMath.DotInt8(query, vector);
+        var row = candidate.Row;
+        var residual = new ReadOnlySpan<sbyte>(seg.Vectors + (long)row * dims, dims);
+        return codeDots[seg.Refs[row]] + seg.Scales[row] * VectorMath.DotInt8(query, residual);
     }
 
     private void ValidateFilterPaths(FilterNode node)

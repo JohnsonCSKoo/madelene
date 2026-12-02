@@ -6,7 +6,8 @@ namespace Madelene.Storage;
 
 /// <summary>
 /// Writes an immutable segment: rows are grouped by IVF cluster (one cluster for small segments),
-/// encoded as 1-bit codes + int8 rescoring vectors, and given posting lists for every filter term.
+/// encoded as 1-bit codes (of the residual from the row's cluster centroid) + int8 rescoring vectors (residuals
+/// from the index codebook, see <see cref="Int8Codebook"/>), and given posting lists for every filter term.
 /// The directory is written under a temporary name and renamed when complete.
 /// </summary>
 internal static class SegmentBuilder
@@ -15,7 +16,7 @@ internal static class SegmentBuilder
 
     /// <param name="parallel">Where the build's parallel loops run; the index passes its seal or compaction scheduler.</param>
     public static string Build(string indexDirectory, long segmentId, long bucket, IReadOnlyList<BuildRow> rows, VectorIndexDefinition definition, RandomRotation rotation,
-        ParallelOptions? parallel = null)
+        Int8Codebook codebook, ParallelOptions? parallel = null)
     {
         parallel ??= Indexing.DedicatedScheduler.SharedPool;
         if (rows.Count == 0)
@@ -69,11 +70,13 @@ internal static class SegmentBuilder
         using (var factorsFs = Create(tmpDir, SegmentFileNames.Factors))
         using (var vecFs = Create(tmpDir, SegmentFileNames.Vectors))
         using (var scalesFs = Create(tmpDir, SegmentFileNames.Scales))
+        using (var refsFs = Create(tmpDir, SegmentFileNames.Refs))
         {
             var codeChunk = new byte[ChunkRows * codeBytes];
             var factorChunk = new float[ChunkRows];
             var vecChunk = new sbyte[ChunkRows * dims];
             var scaleChunk = new float[ChunkRows];
+            var refChunk = new byte[ChunkRows];
             for (var start = 0; start < n; start += ChunkRows)
             {
                 var count = System.Math.Min(ChunkRows, n - start);
@@ -91,7 +94,19 @@ internal static class SegmentBuilder
                         residual[d] = v[d] - centre[d];
                     rotation.Apply(residual, rotated);
                     factorChunk[i] = BinaryCodec.Encode(rotated, codeChunk.AsSpan(i * codeBytes, codeBytes));
-                    scaleChunk[i] = Int8Codec.Encode(v, vecChunk.AsSpan(i * dims, dims));
+                    var int8 = vecChunk.AsSpan(i * dims, dims);
+                    if (rows[src].Int8 is { } carried)
+                    {
+                        // Rows carried over by compaction keep their int8 vector: the codebook never changes, so
+                        // copying is exact (re-encoding the decoded vector would add a second rounding error).
+                        carried.CopyTo(int8);
+                        scaleChunk[i] = rows[src].Int8Scale;
+                        refChunk[i] = rows[src].Int8Ref;
+                    }
+                    else
+                    {
+                        refChunk[i] = codebook.Encode(v, residual, int8, out scaleChunk[i]);
+                    }
                     return scratch;
                 }, _ => { });
 
@@ -99,6 +114,7 @@ internal static class SegmentBuilder
                 BinaryFiles.Append<float>(factorsFs, factorChunk.AsSpan(0, count));
                 BinaryFiles.Append<sbyte>(vecFs, vecChunk.AsSpan(0, count * dims));
                 BinaryFiles.Append<float>(scalesFs, scaleChunk.AsSpan(0, count));
+                BinaryFiles.Append<byte>(refsFs, refChunk.AsSpan(0, count));
             }
         }
 
@@ -167,6 +183,7 @@ internal static class SegmentBuilder
             Dimensions = dims,
             CodeBytes = codeBytes,
             Clusters = clusters,
+            CodebookEntries = codebook.Count,
             MinTime = minTime,
             MaxTime = maxTime,
             HasTime = hasTime,

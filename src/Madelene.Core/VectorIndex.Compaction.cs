@@ -94,8 +94,9 @@ public sealed partial class VectorIndex
             Segment? merged = null;
             if (rows.Count > 0)
             {
-                var dir = SegmentBuilder.Build(Directory, newId, group[0].Meta.Bucket, rows, Definition, _rotation, CompactionParallelism());
-                merged = Segment.Open(dir, tombstoneGeneration: 0);
+                var codebook = _codebook;
+                var dir = SegmentBuilder.Build(Directory, newId, group[0].Meta.Bucket, rows, Definition, _rotation, codebook, CompactionParallelism());
+                merged = Segment.Open(dir, tombstoneGeneration: 0, codebook);
             }
 
             FaultInjection.Hit("compaction.before-swap");
@@ -183,13 +184,16 @@ public sealed partial class VectorIndex
         {
             if (deleted.Get(row))
                 continue;
-            // Kept as int8 (768 B instead of 3 KB of floats); the builder decodes it per row.
+            // Kept as int8 (768 B instead of 3 KB of floats): copied to the new segment as is, and decoded per row
+            // by the builder for clustering and the 1-bit code.
             var terms = termsPerRow[row];
             rows.Add(new BuildRow
             {
                 Id = seg.GetId(row),
                 Int8 = new ReadOnlySpan<sbyte>(seg.Vectors + (long)row * dims, dims).ToArray(),
                 Int8Scale = seg.Scales[row],
+                Int8Ref = seg.Refs[row],
+                Codebook = seg.Codebook,
                 NormalizeDecoded = Definition.Similarity == VectorSimilarity.Cosine,
                 Terms = terms == null ? [] : terms.ToArray(),
                 Time = seg.TimeAt(row),

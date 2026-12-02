@@ -5,8 +5,9 @@ namespace Madelene.Storage;
 
 /// <summary>
 /// A row handed to the segment builder. The vector is either full precision (<see cref="Vector"/>, rows from the
-/// write buffer, already normalized for cosine indexes) or int8 with its scale (<see cref="Int8"/>, rows carried
-/// over by compaction, 4× smaller while a merge holds them in memory; decoded and normalized on demand).
+/// write buffer, already normalized for cosine indexes) or int8 with its scale and codebook reference
+/// (<see cref="Int8"/>, rows carried over by compaction, 4× smaller while a merge holds them in memory; copied to the
+/// new segment unchanged, and decoded and normalized on demand for clustering and the 1-bit code).
 /// </summary>
 internal sealed class BuildRow
 {
@@ -14,6 +15,12 @@ internal sealed class BuildRow
     public float[]? Vector { get; init; }
     public sbyte[]? Int8 { get; init; }
     public float Int8Scale { get; init; }
+
+    /// <summary>The int8 vector's <see cref="Madelene.Quantization.Int8Codebook"/> reference.</summary>
+    public byte Int8Ref { get; init; }
+
+    /// <summary>The index codebook, to decode <see cref="Int8"/>.</summary>
+    public Madelene.Quantization.Int8Codebook? Codebook { get; init; }
 
     /// <summary>Normalize the decoded int8 vector (cosine indexes).</summary>
     public bool NormalizeDecoded { get; init; }
@@ -33,7 +40,7 @@ internal sealed class BuildRow
             return;
         }
 
-        Madelene.Quantization.Int8Codec.Decode(Int8!, Int8Scale, destination);
+        Codebook!.Decode(Int8Ref, Int8!, Int8Scale, destination);
         if (NormalizeDecoded)
             Madelene.Numerics.VectorMath.NormalizeInPlace(destination);
     }
@@ -50,8 +57,11 @@ internal static class TermKeys
 
 internal sealed record SegmentMeta
 {
-    /// <summary>2 = time column in Unix ms. Older formats are rejected (rebuild the index).</summary>
-    public const int CurrentFormat = 2;
+    /// <summary>
+    /// 2 = time column in Unix ms. 3 = int8 vectors are residuals from the index codebook, with a reference per row
+    /// (refs.u8). Older formats are rejected (rebuild the index).
+    /// </summary>
+    public const int CurrentFormat = 3;
 
     public int Format { get; init; } = CurrentFormat;
     public long Id { get; init; }
@@ -59,6 +69,9 @@ internal sealed record SegmentMeta
     public int Dimensions { get; init; }
     public int CodeBytes { get; init; }
     public int Clusters { get; init; }
+
+    /// <summary>Entries of the index codebook when the segment was built (0: every row is plain int8).</summary>
+    public int CodebookEntries { get; init; }
     public long MinTime { get; init; } = long.MinValue;
     public long MaxTime { get; init; } = long.MinValue;
     public bool HasTime { get; init; }
@@ -83,6 +96,7 @@ internal static class SegmentFileNames
     public const string Factors = "factors.f32";
     public const string Vectors = "vectors.i8";
     public const string Scales = "scales.f32";
+    public const string Refs = "refs.u8";
     public const string Time = "time.i64";
     public const string IdData = "ids.dat";
     public const string IdOffsets = "ids.off";

@@ -220,27 +220,34 @@ public sealed class SealPipelineTests
     /// The same writes compact to byte-identical segments however the parallel sealers finish (merge inputs are
     /// read in segment-id order, and merged ids are assigned in bucket order).
     /// </summary>
-    [Fact]
-    public void SameWritesCompactToTheSameSegments()
+    /// <para>With 5,000-row seals the first seal trains the int8 codebook while later seals wait for it.</para>
+    [Theory]
+    [InlineData(500)]
+    [InlineData(5_000)]
+    public void SameWritesCompactToTheSameSegments(int sealRows)
     {
         var docs = TestData.Documents(12_000, Dims, seed: 43, days: 3);
         string[] Build(string dir)
         {
             using var index = VectorIndex.Create(dir, TestData.Definition("det", Dims, new MadeleneIndexOptions
             {
-                SealRows = 500, IvfMinRows = 2_000, MaxPendingSeals = 4, SealThreads = 4, Bucket = TimeSpan.FromDays(1),
+                SealRows = sealRows, IvfMinRows = 2_000, MaxPendingSeals = 4, SealThreads = 4, Bucket = TimeSpan.FromDays(1),
             }));
             index.UpsertMany(docs);
             index.Flush("end");
             index.Compact(force: true);
+            static string Hash(string path) => File.Exists(path) ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))) : "absent";
             return index.Segments.OrderBy(s => s.Id)
-                .SelectMany(s => new[] { "centroids.f32", "ids.dat", "codes.u8" }.Select(f =>
-                    $"{s.Id}/{f}:{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(s.Directory, f))))}"))
+                .SelectMany(s => new[] { "centroids.f32", "ids.dat", "codes.u8", "vectors.i8", "scales.f32", "refs.u8" }.Select(f =>
+                    $"{s.Id}/{f}:{Hash(Path.Combine(s.Directory, f))}"))
+                .Append($"codebook:{Hash(Path.Combine(dir, Madelene.Quantization.Int8Codebook.FileName))}")
                 .ToArray();
         }
 
         using var a = new TempDirectory();
         using var b = new TempDirectory();
-        Assert.Equal(Build(a.Path), Build(b.Path));
+        var first = Build(a.Path);
+        Assert.Equal(first, Build(b.Path));
+        Assert.Equal(sealRows >= Madelene.Quantization.Int8Codebook.MinTrainRows, !first[^1].EndsWith("absent", StringComparison.Ordinal));
     }
 }

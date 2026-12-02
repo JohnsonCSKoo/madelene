@@ -35,6 +35,81 @@ public sealed class VectorIndexTests
     }
 
     [Fact]
+    public void ResidualInt8IsMoreAccurateThanPlainInt8AndSurvivesRecompaction()
+    {
+        using var tmp = new TempDirectory();
+        var docs = TestData.Documents(20_000, Dims, seed: 11, days: 1);
+        var byId = docs.ToDictionary(d => d.Id, d => d.Vector);
+        using var index = VectorIndex.Create(tmp.Path, TestData.Definition("q", Dims, new MadeleneIndexOptions
+        {
+            SealRows = 5_000, IvfMinRows = 8_000, ExactScanThreshold = 100, Bucket = TimeSpan.FromDays(2),
+        }));
+        index.UpsertMany(docs.Take(15_000));
+        index.Flush();
+        index.Compact(force: true);
+        var once = DecodeError(index, byId);
+
+        // A second merge carries the IVF segment's rows over; their int8 vectors must be copied, not re-encoded.
+        index.UpsertMany(docs.Skip(15_000));
+        index.Flush();
+        index.Compact(force: true);
+        Assert.Single(index.Segments);
+        Assert.True(index.Segments[0].Clusters > 1);
+        var twice = DecodeError(index, byId);
+
+        var plain = docs.Average(d =>
+        {
+            var codes = new sbyte[Dims];
+            var back = new float[Dims];
+            Madelene.Quantization.Int8Codec.Decode(codes, Madelene.Quantization.Int8Codec.Encode(d.Vector, codes), back);
+            return Rms(d.Vector, back);
+        });
+        Assert.True(File.Exists(Path.Combine(tmp.Path, Madelene.Quantization.Int8Codebook.FileName)));
+        Assert.True(once < 0.8 * plain, $"residual int8 RMS error {once:E2} vs plain {plain:E2}");
+        // Carried rows are copied, not re-encoded: the error does not grow with merges.
+        Assert.True(twice < 1.02 * once, $"after recompaction {twice:E2} vs {once:E2} after the first compaction");
+
+        // Rescoring (codebook centroid dot + int8 residual) must agree with the exact scores.
+        var query = docs[123].Vector;
+        var hit = index.Search(Request(query, limit: 1, exact: true)).Hits[0];
+        Assert.Equal("doc123", hit.Id);
+        Assert.InRange(hit.Score, 0.999, 1.0001);
+
+        // The codebook survives reopening, and segments refuse to open without it.
+        index.Dispose();
+        using (var reopened = VectorIndex.Open(tmp.Path, "q"))
+            Assert.Equal(twice, DecodeError(reopened, byId), 9);
+        File.Move(Path.Combine(tmp.Path, Madelene.Quantization.Int8Codebook.FileName), Path.Combine(tmp.Path, "moved.f32"));
+        Assert.Throws<InvalidDataException>(() => VectorIndex.Open(tmp.Path, "q"));
+    }
+
+    private static double DecodeError(VectorIndex index, Dictionary<string, float[]> byId)
+    {
+        double sum = 0;
+        long n = 0;
+        var v = new float[Dims];
+        foreach (var seg in index.Segments)
+            for (var r = 0; r < seg.Rows; r++)
+            {
+                if (seg.Tombstones.Get(r))
+                    continue;
+                seg.DecodeVector(r, v);
+                sum += Rms(byId[seg.GetId(r)], v);
+                n++;
+            }
+
+        return sum / n;
+    }
+
+    private static double Rms(float[] a, float[] b)
+    {
+        double s = 0;
+        for (var i = 0; i < a.Length; i++)
+            s += (a[i] - b[i]) * (double)(a[i] - b[i]);
+        return System.Math.Sqrt(s / a.Length);
+    }
+
+    [Fact]
     public void ExactSearchMatchesBruteForceOrder()
     {
         using var tmp = new TempDirectory();
