@@ -392,7 +392,9 @@ public sealed partial class VectorIndex : IDisposable
             _manifest.CheckpointUtc = DateTime.UtcNow;
         }
 
+        FaultInjection.Hit("manifest.before-save");
         _manifest.Save(Directory);
+        FaultInjection.Hit("manifest.after-save");
         foreach (var (seg, previous) in obsolete)
             seg.DeleteTombstoneGeneration(previous);
     }

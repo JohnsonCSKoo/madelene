@@ -255,6 +255,7 @@ internal sealed unsafe class Segment : IDisposable
     /// </summary>
     public long SaveTombstones(long generation)
     {
+        FaultInjection.Hit("tombstones.write");
         var tmp = File(SegmentFileNames.Tombstones(generation)) + ".tmp";
         BinaryFiles.Write<ulong>(tmp, Tombstones.Words);
         FileRetry.Run(() => System.IO.File.Move(tmp, File(SegmentFileNames.Tombstones(generation)), overwrite: true));

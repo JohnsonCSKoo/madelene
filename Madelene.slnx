@@ -8,5 +8,6 @@
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/Madelene.Bench/Madelene.Bench.csproj" />
+    <Project Path="tools/Madelene.CrashTest/Madelene.CrashTest.csproj" />
   </Folder>
 </Solution>

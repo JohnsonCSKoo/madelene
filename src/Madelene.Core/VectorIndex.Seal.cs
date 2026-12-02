@@ -153,9 +153,10 @@ public sealed partial class VectorIndex
             return;
         }
 
+        // Persist first: if it fails (disk full), the checkpoints stay pending and a later persist stores them.
         var durable = _pendingCheckpoints.GetRange(0, count);
-        _pendingCheckpoints.RemoveRange(0, count);
         PersistLocked(durable[^1].Checkpoint);
+        _pendingCheckpoints.RemoveRange(0, count);
         foreach (var cp in durable)
         {
             try
@@ -178,8 +179,8 @@ public sealed partial class VectorIndex
         _sealFailure = null;
         Monitor.PulseAll(_writeLock);
         throw new IOException(
-            $"Building a segment from the write buffer of index '{Definition.Name}' failed ({failure.Message}). " +
-            "The rows are still buffered and searchable, no checkpoint covers them, and the build will be retried.", failure);
+            $"Sealing the write buffer of index '{Definition.Name}' failed ({failure.Message}). " +
+            "The rows are still searchable, no checkpoint covers them, and the seal (or saving its state) will be retried.", failure);
     }
 
     private SealJob? NextUnclaimedLocked()
@@ -238,6 +239,7 @@ public sealed partial class VectorIndex
                 continue;
             }
 
+            FaultInjection.Hit("seal.before-publish");
             lock (_writeLock)
             {
                 if (_disposed)
@@ -267,7 +269,19 @@ public sealed partial class VectorIndex
                     Frozen = current.Frozen.Where(f => !ReferenceEquals(f, job.Frozen)).ToArray(),
                 };
                 _pendingSeals.Remove(job);
-                StoreDurableCheckpointsLocked(persistAnyway: true);
+                try
+                {
+                    StoreDurableCheckpointsLocked(persistAnyway: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // e.g. disk full while saving tombstones or the manifest. The new segments are published in
+                    // memory but not in the manifest, and no checkpoint covers them: after a crash they are
+                    // discarded and replayed. The next persist (seal or flush) records them. Report the error to a
+                    // writer instead of letting it end the process on this thread.
+                    _sealFailure = ex;
+                }
+
                 Monitor.PulseAll(_writeLock);
             }
         }

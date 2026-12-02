@@ -154,4 +154,65 @@ public sealed class SealPipelineTests
         Exact = true,
         Filter = FilterNode.MatchAll,
     };
+
+    /// <summary>
+    /// A disk-full while a sealer thread saves tombstones or the manifest must not end the process (it used to:
+    /// an unhandled exception on the sealer thread). It is reported to one writer, the checkpoint waiting for that
+    /// seal stays pending, and the next save stores everything.
+    /// </summary>
+    [Fact]
+    public void DiskFullWhileSavingAfterASealIsReportedToAWriter()
+    {
+        using var tmp = new TempDirectory();
+        var docs = TestData.Documents(3_000, Dims, seed: 41, days: 1);
+        var name = "persist-fail-" + Guid.NewGuid().ToString("N")[..6];
+        var failed = 0;
+        Storage.FaultInjection.TestOverride = point =>
+        {
+            if (point == "manifest.before-save" && Thread.CurrentThread.Name?.Contains(name, StringComparison.Ordinal) == true
+                && Interlocked.Exchange(ref failed, 1) == 0)
+                throw new IOException("There is not enough space on the disk.");
+        };
+        var reported = 0;
+        var durable = new ConcurrentQueue<string>();
+        try
+        {
+            using (var index = VectorIndex.Create(tmp.Path, TestData.Definition(name, Dims, new MadeleneIndexOptions { SealRows = 500, IvfMinRows = 1_000_000 })))
+            {
+                void Retry(Action write)
+                {
+                    try
+                    {
+                        write();
+                    }
+                    catch (IOException ex) when (ex.Message.StartsWith("Sealing", StringComparison.Ordinal))
+                    {
+                        reported++;
+                        write();
+                    }
+                }
+
+                for (var i = 0; i < docs.Count; i++)
+                {
+                    var doc = docs[i];
+                    Retry(() => index.Upsert(doc));
+                    if (i == 700)
+                        index.FlushInBackground("cp-mid", durable.Enqueue);
+                }
+
+                Retry(() => index.Flush("cp-end"));
+            }
+
+            Assert.Equal(1, failed);
+            Assert.Equal(1, reported);
+            Assert.Contains("cp-mid", durable);
+            using var reopened = VectorIndex.Open(tmp.Path, name);
+            Assert.Equal("cp-end", reopened.Checkpoint);
+            Assert.Equal(docs.Select(d => d.Id).Distinct().Count(), reopened.GetStatistics().LiveSegmentRows);
+        }
+        finally
+        {
+            Storage.FaultInjection.TestOverride = null;
+        }
+    }
 }

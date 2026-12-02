@@ -102,7 +102,11 @@ internal static class SegmentFileNames
 internal static class BinaryFiles
 {
     /// <summary>Creates a file whose contents are flushed to the device (fsync) when the stream is disposed.</summary>
-    public static FileStream CreateDurable(string path) => new DurableFileStream(path);
+    public static FileStream CreateDurable(string path)
+    {
+        FaultInjection.Hit("file.write");
+        return new DurableFileStream(path);
+    }
 
     public static void Write<T>(string path, ReadOnlySpan<T> data) where T : unmanaged
     {

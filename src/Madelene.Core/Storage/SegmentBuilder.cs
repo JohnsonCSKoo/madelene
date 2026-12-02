@@ -174,6 +174,7 @@ internal static class SegmentBuilder
             CreatedUtc = DateTime.UtcNow,
         }.Save(Path.Combine(tmpDir, SegmentFileNames.Meta));
 
+        FaultInjection.Hit("segment.before-publish");
         FileRetry.Run(() =>
         {
             if (Directory.Exists(finalDir))

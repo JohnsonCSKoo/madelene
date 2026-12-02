@@ -95,6 +95,8 @@ public sealed partial class VectorIndex
                 merged = Segment.Open(dir, tombstoneGeneration: 0);
             }
 
+            FaultInjection.Hit("compaction.before-swap");
+
             lock (_writeLock)
             {
                 // The group may have been dropped meanwhile (retention, dispose, drop): publishing the
@@ -126,6 +128,7 @@ public sealed partial class VectorIndex
                 var remaining = current.Segments.Where(s => !group.Contains(s));
                 _state = current with { Segments = merged == null ? remaining.ToArray() : [.. remaining, merged] };
                 PersistLocked(checkpoint: null);
+                FaultInjection.Hit("compaction.after-swap");
                 foreach (var seg in group)
                     seg.Retire(deleteFiles: true);
             }

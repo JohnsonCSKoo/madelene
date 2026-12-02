@@ -8,6 +8,7 @@
     <InternalsVisibleTo Include="Madelene.Tests" />
     <InternalsVisibleTo Include="Madelene.Mongo" />
     <InternalsVisibleTo Include="Madelene.Bench" />
+    <InternalsVisibleTo Include="Madelene.CrashTest" />
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
