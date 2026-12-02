@@ -230,7 +230,7 @@ internal static class RealDataBench
                 results.Add(RunPass(index, scenarios[s], s, queries, truth, rows, config, false, "repeat", Log));
         for (var s = 0; s < scenarios.Length; s++)
             if (truth.Matched[s] <= o.ExactMaxRows)
-                results.Add(RunPass(index, scenarios[s], s, queries, truth, rows, primary, true, "repeat", Log, Math.Min(scenarios[s].Queries, 50)));
+                results.Add(RunPass(index, scenarios[s], s, queries, truth, rows, primary, true, "repeat", Log, Math.Min(scenarios[s].Queries, ExactPassQueries)));
         report["results"] = results;
 
         // ---- numCandidates sweep (limit 24)
@@ -581,12 +581,16 @@ internal static class RealDataBench
 
     // ------------------------------------------------------------------ queries
 
+    /// <summary>Queries per scenario in the exact (int8 brute-force) pass, which is slow on large indexes.</summary>
+    private const int ExactPassQueries = 50;
+
     private static JsonObject RunPass(VectorIndex index, Scenario scenario, int s, float[][] queries, Truth truth, long rows, QueryConfig config,
         bool exact, string pass, Action<string> log, int? maxQueries = null)
     {
         var n = Math.Min(maxQueries ?? scenario.Queries, scenario.Queries);
         var latencies = new List<double>(n);
-        double recall = 0, filter = 0, plan = 0, scan = 0, rescore = 0, buffer = 0;
+        double recall = 0, recallExactSubset = 0, filter = 0, plan = 0, scan = 0, rescore = 0, buffer = 0;
+        var subset = Math.Min(n, ExactPassQueries);
         long scored = 0, rescored = 0, ivf = 0, flat = 0, matched = 0;
         for (var q = 0; q < n; q++)
         {
@@ -606,6 +610,8 @@ internal static class RealDataBench
             var set = new HashSet<long>(expected.Take(k));
             var hits = result.Hits.Take(k).Count(h => set.Contains(long.Parse(h.Id, CultureInfo.InvariantCulture)));
             recall += (double)hits / k;
+            if (q < subset)
+                recallExactSubset += (double)hits / k;
         }
 
         latencies.Sort();
@@ -620,13 +626,16 @@ internal static class RealDataBench
             ["queries"] = n,
             ["selectivity"] = (double)truth.Matched[s] / rows,
             ["recall"] = recall / n,
+            // Recall over the queries the exact pass runs (the first ExactPassQueries), so approximate and exact
+            // recall can be compared on the same queries; the first queries are not representative of the rest.
+            ["recallExactSubset"] = subset > 0 ? recallExactSubset / subset : null,
             ["p50Ms"] = Pct(latencies, 0.5), ["p95Ms"] = Pct(latencies, 0.95), ["p99Ms"] = Pct(latencies, 0.99), ["maxMs"] = latencies[^1],
             ["meanMs"] = latencies.Average(),
             ["filterMs"] = filter / n, ["planMs"] = plan / n, ["scanMs"] = scan / n, ["rescoreMs"] = rescore / n, ["bufferMs"] = buffer / n,
             ["rowsScored"] = (double)scored / n, ["rowsRescored"] = (double)rescored / n, ["ivfSegments"] = (double)ivf / n, ["flatSegments"] = (double)flat / n,
             ["rowsMatched"] = (double)matched / n,
         };
-        log($"{scenario.Name,-34} {r["config"],-22} {pass,-6} n={n,4} sel {(double)truth.Matched[s] / rows,8:P3} recall {recall / n:F3} " +
+        log($"{scenario.Name,-34} {r["config"],-22} {pass,-6} n={n,4} sel {(double)truth.Matched[s] / rows,8:P3} recall {recall / n:F3} (first {subset}: {(subset > 0 ? recallExactSubset / subset : 0):F3}) " +
             $"p50 {Pct(latencies, 0.5),7:F1} p95 {Pct(latencies, 0.95),7:F1} p99 {Pct(latencies, 0.99),7:F1} ms | filter {filter / n:F1} plan {plan / n:F1} scan {scan / n:F1} rescore {rescore / n:F1} | scored {(double)scored / n:N0} rescored {(double)rescored / n:N0}");
         return r;
     }
