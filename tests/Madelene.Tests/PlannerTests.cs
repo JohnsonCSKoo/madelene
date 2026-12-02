@@ -127,6 +127,58 @@ public sealed class PlannerTests
         }
     }
 
+    [Fact]
+    public void NearlyNearestListsCountsListsWithinTheDistanceRatio()
+    {
+        var query = TestData.Normalize([1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f]);
+        // Unit query and centroids: distance² = 2 − 2·dot. Nearest dot 0.9 → distance² 0.2.
+        float[][] dots = [[0.9f, 0.85f, 0.5f], [0.88f, 0.1f], [0.95f]];
+        bool[] flat = [false, false, true]; // the flat segment's 0.95 must not count as the nearest
+        Assert.Equal(1, VectorIndex.NearlyNearestLists(query, dots, flat, 0.0));
+        // ratio 0.2 → distance² ≤ 1.44 × 0.2 = 0.288 → dot ≥ 0.856: 0.9 and 0.88
+        Assert.Equal(2, VectorIndex.NearlyNearestLists(query, dots, flat, 0.2));
+        // ratio 0.3 → distance² ≤ 0.338 → dot ≥ 0.831: 0.9, 0.85, 0.88
+        Assert.Equal(3, VectorIndex.NearlyNearestLists(query, dots, flat, 0.3));
+    }
+
+    [Fact]
+    public void AdaptiveProbingSpendsMoreOnlyOnQueriesFarFromEveryCentroid()
+    {
+        const int days = 4, perDay = 10_000, k = 10;
+        var docs = TestData.Documents(days * perDay, Dims, seed: 21, days: days);
+        (long Near, long Far) Scored(double ratio)
+        {
+            using var tmp = new TempDirectory();
+            using var index = VectorIndex.Create(tmp.Path, TestData.Definition("a", Dims, new MadeleneIndexOptions
+            {
+                SealRows = 10_000, IvfMinRows = 5_000, ExactScanThreshold = 100, Bucket = TimeSpan.FromDays(1),
+                ProbeDistanceRatio = ratio, MaxProbeFraction = 0.5,
+                // A small row target, so the list floor decides how much is probed (as at scale, where the
+                // floor covers ~1M rows and the target 8,000).
+                MinRescorePool = 10, ProbeCandidateFactor = 1,
+            }));
+            index.UpsertMany(docs);
+            index.Flush();
+            index.Compact(force: true);
+            var rng = new Random(9);
+            long near = 0, far = 0;
+            for (var q = 0; q < 20; q++)
+            {
+                // Near: close to a stored vector, so one centroid is clearly nearest. Far: a random direction,
+                // about equally far from every centroid (like a CLIP text query against image vectors).
+                near += index.Search(Request(TestData.Near(docs[rng.Next(docs.Count)].Vector, rng, 0.3f), k, candidates: 100)).Stats.RowsScored;
+                far += index.Search(Request(TestData.Normalize(TestData.Gaussian(rng, Dims)), k, candidates: 100)).Stats.RowsScored;
+            }
+
+            return (near, far);
+        }
+
+        var off = Scored(0);
+        var on = Scored(0.2);
+        Assert.True(on.Far > off.Far * 1.5, $"far queries: {off.Far:N0} rows scored off, {on.Far:N0} on");
+        Assert.True(on.Near < off.Near * 1.5, $"near queries: {off.Near:N0} rows scored off, {on.Near:N0} on");
+    }
+
     private static VectorSearchRequest Request(float[] query, int limit, bool exact = false, string? filter = null, int? candidates = null) => new()
     {
         Index = "x",

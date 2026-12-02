@@ -31,6 +31,17 @@ public sealed record MadeleneIndexOptions
     /// </summary>
     public double ProbeFraction { get; init; } = 0.1;
 
+    /// <summary>
+    /// Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's
+    /// nearest centroid (SPANN's query-aware pruning), up to <see cref="MaxProbeFraction"/>. A query that sits
+    /// close to one centroid probes few lists; one that is about equally far from many (a CLIP text query against
+    /// image vectors) probes more. 0 turns it off; <see cref="ProbeFraction"/> stays the minimum.
+    /// </summary>
+    public double ProbeDistanceRatio { get; init; }
+
+    /// <summary>Cap on adaptive probing, in the same units as <see cref="ProbeFraction"/>.</summary>
+    public double MaxProbeFraction { get; init; } = 0.5;
+
     /// <summary>Lists are probed (best-first across all searched segments) until they hold this × the rescore pool matching rows.</summary>
     public double ProbeCandidateFactor { get; init; } = 8.0;
 
@@ -92,6 +103,14 @@ public sealed record MadeleneIndexOptions
     /// </summary>
     public bool ReleaseMemoryAfterCompaction { get; init; } = true;
 
+    /// <summary>
+    /// How the collection after a compaction runs (when <see cref="ReleaseMemoryAfterCompaction"/> is on).
+    /// <see cref="CompactionGcMode.Compacting"/> is blocking and returns the most memory, but pauses every thread
+    /// (1.5–2.2 s after 10M-row merges). <see cref="CompactionGcMode.Background"/> runs a non-blocking gen-2
+    /// collection: no long pause, and the GC decommits the freed regions over the following collections.
+    /// </summary>
+    public CompactionGcMode CompactionGc { get; init; } = CompactionGcMode.Compacting;
+
     /// <summary>Seed for the random rotation. Persisted, so it only matters at index creation.</summary>
     public int RotationSeed { get; init; } = 0x4D41444C;
 }
@@ -128,7 +147,8 @@ public sealed record VectorIndexDefinition
         if (Dimensions is < 8 or > 8192)
             throw new ArgumentOutOfRangeException(nameof(Dimensions), Dimensions, "numDimensions must be between 8 and 8192.");
         if (Options.SealRows < 1 || Options.IvfMinRows < 2 || Options.MergeFactor < 2 || Options.MaxPendingSeals < 1 || Options.SealThreads < 1
-            || Options.CompactionThreads < 0 || Options.FlatScanFraction is < 0 or > 1)
+            || Options.CompactionThreads < 0 || Options.FlatScanFraction is < 0 or > 1
+            || Options.ProbeDistanceRatio < 0 || Options.MaxProbeFraction < 0)
             throw new ArgumentException("Invalid index options.");
     }
 
@@ -181,6 +201,8 @@ public sealed record VectorIndexDefinition
                 IvfListsPerSqrtRow = m["ivfListsPerSqrtRow"]?.GetValue<double>() ?? options.IvfListsPerSqrtRow,
                 ProbeFraction = m["probeFraction"]?.GetValue<double>() ?? options.ProbeFraction,
                 ProbeCandidateFactor = m["probeCandidateFactor"]?.GetValue<double>() ?? options.ProbeCandidateFactor,
+                ProbeDistanceRatio = m["probeDistanceRatio"]?.GetValue<double>() ?? options.ProbeDistanceRatio,
+                MaxProbeFraction = m["maxProbeFraction"]?.GetValue<double>() ?? options.MaxProbeFraction,
                 ExactScanThreshold = m["exactScanThreshold"]?.GetValue<int>() ?? options.ExactScanThreshold,
                 FlatScanFraction = m["flatScanFraction"]?.GetValue<double>() ?? options.FlatScanFraction,
                 CompactionThreads = m["compactionThreads"]?.GetValue<int>() ?? options.CompactionThreads,
@@ -190,6 +212,7 @@ public sealed record VectorIndexDefinition
                 RescorePoolFraction = m["rescorePoolFraction"]?.GetValue<double>() ?? options.RescorePoolFraction,
                 RescorePoolPerLimit = m["rescorePoolPerLimit"]?.GetValue<int>() ?? options.RescorePoolPerLimit,
                 ReleaseMemoryAfterCompaction = m["releaseMemoryAfterCompaction"]?.GetValue<bool>() ?? options.ReleaseMemoryAfterCompaction,
+                CompactionGc = m["compactionGc"] is { } gc ? Enum.Parse<CompactionGcMode>(gc.GetValue<string>(), ignoreCase: true) : options.CompactionGc,
                 MergeFactor = m["mergeFactor"]?.GetValue<int>() ?? options.MergeFactor,
                 TombstoneRewriteRatio = m["tombstoneRewriteRatio"]?.GetValue<double>() ?? options.TombstoneRewriteRatio,
                 RotationSeed = m["rotationSeed"]?.GetValue<int>() ?? options.RotationSeed,
@@ -239,6 +262,8 @@ public sealed record VectorIndexDefinition
                 ["ivfListsPerSqrtRow"] = Options.IvfListsPerSqrtRow,
                 ["probeFraction"] = Options.ProbeFraction,
                 ["probeCandidateFactor"] = Options.ProbeCandidateFactor,
+                ["probeDistanceRatio"] = Options.ProbeDistanceRatio,
+                ["maxProbeFraction"] = Options.MaxProbeFraction,
                 ["exactScanThreshold"] = Options.ExactScanThreshold,
                 ["flatScanFraction"] = Options.FlatScanFraction,
                 ["compactionThreads"] = Options.CompactionThreads,
@@ -248,6 +273,7 @@ public sealed record VectorIndexDefinition
                 ["rescorePoolFraction"] = Options.RescorePoolFraction,
                 ["rescorePoolPerLimit"] = Options.RescorePoolPerLimit,
                 ["releaseMemoryAfterCompaction"] = Options.ReleaseMemoryAfterCompaction,
+                ["compactionGc"] = Options.CompactionGc.ToString().ToLowerInvariant(),
                 ["mergeFactor"] = Options.MergeFactor,
                 ["tombstoneRewriteRatio"] = Options.TombstoneRewriteRatio,
                 ["rotationSeed"] = Options.RotationSeed,
@@ -255,4 +281,14 @@ public sealed record VectorIndexDefinition
         };
         return root.ToJsonString(__json);
     }
+}
+
+/// <summary>How the collection after a compaction runs. See <see cref="MadeleneIndexOptions.CompactionGc"/>.</summary>
+public enum CompactionGcMode
+{
+    /// <summary>Blocking, compacting, aggressive: returns the most memory to the OS; pauses every thread.</summary>
+    Compacting,
+
+    /// <summary>A non-blocking (background) gen-2 collection; freed regions are decommitted later by the GC.</summary>
+    Background,
 }

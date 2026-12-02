@@ -40,7 +40,7 @@ public sealed partial class VectorIndex
             // Once per call, not per merged bucket: a bulk compaction of 100 buckets ran 457 gen-2 collections
             // (60 s of pauses) when this ran after every merge.
             if (replaced > 0 && Definition.Options.ReleaseMemoryAfterCompaction)
-                ReleaseCompactionMemory();
+                ReleaseCompactionMemory(Definition.Options.CompactionGc);
             return replaced;
         }
     }
@@ -145,8 +145,14 @@ public sealed partial class VectorIndex
     /// gigabytes it doesn't use. A blocking, compacting, aggressive collection hands it back to the OS. The live
     /// heap is small at that point (tens to hundreds of MB), so the pause is short.
     /// </summary>
-    private static void ReleaseCompactionMemory()
+    private static void ReleaseCompactionMemory(CompactionGcMode mode)
     {
+        if (mode == CompactionGcMode.Background)
+        {
+            GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: false, compacting: false);
+            return;
+        }
+
         System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
     }

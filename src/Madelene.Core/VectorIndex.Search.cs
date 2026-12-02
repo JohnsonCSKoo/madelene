@@ -233,7 +233,10 @@ public sealed partial class VectorIndex
     /// them and taken best-first until they hold <see cref="MadeleneIndexOptions.ProbeCandidateFactor"/> × pool
     /// matching rows and at least the list floor (<see cref="MadeleneIndexOptions.ProbeFraction"/> × mean lists
     /// per segment × √segments). The scan therefore grows with the pool and slowly with the segment count,
-    /// instead of linearly with it. Centroid scoring runs per segment in parallel.
+    /// instead of linearly with it. With <see cref="MadeleneIndexOptions.ProbeDistanceRatio"/> the floor is raised,
+    /// per query, to the number of lists nearly as close as the nearest one (capped at
+    /// <see cref="MadeleneIndexOptions.MaxProbeFraction"/> in the same units). Centroid scoring runs per segment
+    /// in parallel.
     /// </summary>
     private (List<WorkItem> Work, int Flat, int Ivf) Plan(VectorSearchRequest request, float[] query,
         List<(Segment Segment, Bitset? Mask, int Matched)> candidates, int poolSize)
@@ -294,7 +297,12 @@ public sealed partial class VectorIndex
         if (ivf == 0)
             return (work, flat, ivf);
 
-        var floor = (long)System.Math.Ceiling(options.ProbeFraction * ((double)ivfLists / ivf) * System.Math.Sqrt(ivf));
+        var listsPerFraction = (double)ivfLists / ivf * System.Math.Sqrt(ivf);
+        var floor = (long)System.Math.Ceiling(options.ProbeFraction * listsPerFraction);
+        if (options.ProbeDistanceRatio > 0)
+            floor = System.Math.Max(floor, System.Math.Min(
+                NearlyNearestLists(query, dots, isFlat, options.ProbeDistanceRatio),
+                (long)System.Math.Ceiling(options.MaxProbeFraction * listsPerFraction)));
         var target = poolSize * options.ProbeCandidateFactor;
         var heap = new PriorityQueue<(int Segment, int Rank), float>(ivf);
         for (var i = 0; i < n; i++)
@@ -319,6 +327,32 @@ public sealed partial class VectorIndex
         }
 
         return (work, flat, ivf);
+    }
+
+    /// <summary>
+    /// Counts the IVF lists (across the non-flat segments) whose centroid is within (1 + ratio) × the distance of
+    /// the nearest one. Centroids are unit vectors, so distance² = |q|² + 1 − 2·dot.
+    /// </summary>
+    internal static long NearlyNearestLists(float[] query, float[][] dots, bool[] isFlat, double ratio)
+    {
+        var qq = (double)VectorMath.Dot(query, query);
+        var best = double.NegativeInfinity;
+        for (var i = 0; i < dots.Length; i++)
+            if (!isFlat[i])
+                foreach (var d in dots[i])
+                    best = System.Math.Max(best, d);
+
+        var nearest = System.Math.Max(qq + 1 - 2 * best, 0);
+        var limit = (1 + ratio) * (1 + ratio) * nearest;
+        // distance² ≤ limit  ⇔  dot ≥ (qq + 1 − limit) / 2
+        var minDot = (qq + 1 - limit) / 2;
+        long count = 0;
+        for (var i = 0; i < dots.Length; i++)
+            if (!isFlat[i])
+                foreach (var d in dots[i])
+                    if (d >= minDot)
+                        count++;
+        return count;
     }
 
     private static void AddList(List<WorkItem> work, Segment seg, Bitset? mask, int cluster, float centreDot)

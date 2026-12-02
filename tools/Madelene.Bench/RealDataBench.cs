@@ -40,7 +40,11 @@ internal static class RealDataBench
         }
 
         Log($"real-data bench {runTag}: {JsonSerializer.Serialize(o)}");
-        var sampler = new ResourceSampler(Path.Combine(o.ResultsDir, runTag + "-resources.csv"), o.IndexDir);
+        // Background runs (recall only) lower their own priority so other work on the machine stays responsive.
+        // Timings from such a run are not comparable; the report records the priority.
+        if (o.Priority is { } priority)
+            Process.GetCurrentProcess().PriorityClass = priority;
+        var sampler = new ResourceSampler(Path.Combine(o.ResultsDir, runTag + "-resources.csv"), o.IndexDir, o.SampleSeconds);
         var report = new JsonObject { ["run"] = runTag, ["options"] = JsonSerializer.SerializeToNode(o) };
 
         // ---- queries
@@ -87,7 +91,10 @@ internal static class RealDataBench
                 IvfMinRows = o.IvfMinRows,
                 Bucket = TimeSpan.FromDays(o.BucketDays),
                 ReleaseMemoryAfterCompaction = !o.NoReleaseMemory,
+                CompactionGc = o.CompactionGc,
                 CompactionThreads = o.CompactionThreads,
+                SealThreads = o.SealThreads > 0 ? o.SealThreads : new MadeleneIndexOptions().SealThreads,
+                MaxPendingSeals = o.MaxPendingSeals > 0 ? o.MaxPendingSeals : new MadeleneIndexOptions().MaxPendingSeals,
             },
         };
 
@@ -287,9 +294,12 @@ internal static class RealDataBench
         report["machine"] = new JsonObject
         {
             ["processorCount"] = Environment.ProcessorCount,
+            ["priority"] = Process.GetCurrentProcess().PriorityClass.ToString(),
             ["ramBytes"] = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes,
             ["os"] = Environment.OSVersion.ToString(),
             ["runtime"] = RuntimeInformation.FrameworkDescription,
+            ["gcConfiguration"] = new JsonObject(GC.GetConfigurationVariables()
+                .Select(kv => KeyValuePair.Create(kv.Key, (JsonNode?)JsonValue.Create(Convert.ToString(kv.Value, CultureInfo.InvariantCulture))))),
         };
         sampler.Dispose();
         report["log"] = new JsonArray(log.Select(l => (JsonNode)l).ToArray());
@@ -1242,15 +1252,17 @@ internal sealed class ResourceSampler : IDisposable
     private TimeSpan _lastCpu;
     private DateTime _lastAt = DateTime.UtcNow;
     private (long Read, long Write) _lastIo;
+    private long _lastAllocated = GC.GetTotalAllocatedBytes();
 
-    public ResourceSampler(string path, string dir)
+    public ResourceSampler(string path, string dir, double sampleSeconds = 10)
     {
         _drive = Path.GetPathRoot(Path.GetFullPath(dir))!;
         _out = new StreamWriter(path) { AutoFlush = true };
-        _out.WriteLine("utc,phase,cpu_pct_of_machine,private_gb,working_set_gb,gc_heap_gb,gc_committed_gb,read_mb_s,write_mb_s,free_gb");
+        _out.WriteLine("utc,phase,cpu_pct_of_machine,private_gb,working_set_gb,gc_heap_gb,gc_committed_gb,read_mb_s,write_mb_s,free_gb," +
+            "machine_load_gb,high_load_threshold_gb,gc_fragmented_gb,gen0_gb,gen1_gb,gen2_gb,loh_gb,poh_gb,alloc_mb_s,gc_index,gc_gen,gc_compacted,gc_concurrent,gen0_count,gen1_count,gen2_count");
         _lastCpu = _process.TotalProcessorTime;
         _lastIo = IoCounters();
-        _timer = new Timer(_ => Sample(), null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+        _timer = new Timer(_ => Sample(), null, TimeSpan.FromSeconds(sampleSeconds), TimeSpan.FromSeconds(sampleSeconds));
     }
 
     public string Phase { get; set; } = "start";
@@ -1282,7 +1294,7 @@ internal sealed class ResourceSampler : IDisposable
                 (priv / 1e9).ToString("F2", CultureInfo.InvariantCulture), (_process.WorkingSet64 / 1e9).ToString("F2", CultureInfo.InvariantCulture),
                 (info.HeapSizeBytes / 1e9).ToString("F2", CultureInfo.InvariantCulture), (info.TotalCommittedBytes / 1e9).ToString("F2", CultureInfo.InvariantCulture),
                 ((io.Read - _lastIo.Read) / 1e6 / secs).ToString("F1", CultureInfo.InvariantCulture), ((io.Write - _lastIo.Write) / 1e6 / secs).ToString("F1", CultureInfo.InvariantCulture),
-                (free / 1e9).ToString("F1", CultureInfo.InvariantCulture)));
+                (free / 1e9).ToString("F1", CultureInfo.InvariantCulture), GcDetail(info, secs)));
             _lastCpu = cpu;
             _lastAt = now;
             _lastIo = io;
@@ -1290,6 +1302,24 @@ internal sealed class ResourceSampler : IDisposable
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
         {
         }
+    }
+
+    /// <summary>
+    /// What the GC holds and why, from the last collection: the machine's memory load (the GC trims harder above the
+    /// high-load threshold, so another program's memory use changes these numbers), fragmentation, per-generation
+    /// size after the collection, and this process's allocation rate since the previous sample.
+    /// </summary>
+    private string GcDetail(GCMemoryInfo info, double secs)
+    {
+        static string Gb(long b) => (b / 1e9).ToString("F2", CultureInfo.InvariantCulture);
+        var gens = info.GenerationInfo.ToArray();
+        string Gen(int i) => i < gens.Length ? Gb(gens[i].SizeAfterBytes) : "";
+        var allocated = GC.GetTotalAllocatedBytes();
+        var rate = (allocated - _lastAllocated) / 1e6 / secs;
+        _lastAllocated = allocated;
+        return string.Join(',', Gb(info.MemoryLoadBytes), Gb(info.HighMemoryLoadThresholdBytes), Gb(info.FragmentedBytes),
+            Gen(0), Gen(1), Gen(2), Gen(3), Gen(4), rate.ToString("F0", CultureInfo.InvariantCulture), info.Index, info.Generation,
+            info.Compacted ? 1 : 0, info.Concurrent ? 1 : 0, GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
     }
 
     public static (long Read, long Write) IoCounters()
@@ -1345,13 +1375,18 @@ internal sealed record RealOptions
     public int LoadSeconds { get; init; } = 30;
     public bool MutationTests { get; init; }
     public double FreeFloorGb { get; init; } = 450;
+    public double SampleSeconds { get; init; } = 10;
     public bool Keep { get; init; }
     public bool Reuse { get; init; }
     public bool KeepShards { get; init; }
     public bool NoReleaseMemory { get; init; }
+    public CompactionGcMode CompactionGc { get; init; } = CompactionGcMode.Compacting;
     public bool RecomputeTruth { get; init; }
     public bool ResumeCompaction { get; init; }
     public int CompactionThreads { get; init; }
+    public int SealThreads { get; init; }
+    public ProcessPriorityClass? Priority { get; init; }
+    public int MaxPendingSeals { get; init; }
     public IReadOnlyList<int> ProbeScenarios { get; init; } = [0, 2];
     public IReadOnlyList<(string Key, double[] Values)> SweepOptions { get; init; } = [];
     public int Seed { get; init; } = 7;
@@ -1400,13 +1435,18 @@ internal sealed record RealOptions
             LoadSeconds = I("--load-seconds", 30),
             MutationTests = flags.Contains("--mutation-tests"),
             FreeFloorGb = D("--free-floor-gb", 450),
+            SampleSeconds = D("--sample-seconds", 10),
             Keep = flags.Contains("--keep"),
             Reuse = flags.Contains("--reuse"),
             KeepShards = flags.Contains("--keep-shards"),
             NoReleaseMemory = flags.Contains("--no-release-memory"),
+            CompactionGc = map.TryGetValue("--compaction-gc", out var cg) ? Enum.Parse<CompactionGcMode>(cg, ignoreCase: true) : CompactionGcMode.Compacting,
             RecomputeTruth = flags.Contains("--recompute-truth"),
             ResumeCompaction = flags.Contains("--resume-compaction"),
             CompactionThreads = I("--compaction-threads", 0),
+            SealThreads = I("--seal-threads", 0),
+            Priority = map.TryGetValue("--priority", out var pr) ? Enum.Parse<ProcessPriorityClass>(pr.Replace("-", ""), ignoreCase: true) : null,
+            MaxPendingSeals = I("--max-pending-seals", 0),
             ProbeScenarios = L("--probe-scenarios", x => int.Parse(x, CultureInfo.InvariantCulture), [0, 2]),
             SweepOptions = map.TryGetValue("--sweep-options", out var so)
                 ? so.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(x => (x.Split('=')[0], x.Split('=')[1].Split(',').Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray())).ToList()
