@@ -48,7 +48,7 @@ internal static class RealDataBench
         var report = new JsonObject { ["run"] = runTag, ["options"] = JsonSerializer.SerializeToNode(o) };
 
         // ---- queries
-        var queries = ReadQueries(o);
+        var queries = ReadQueries(o.QueryDir, o.Queries, o.Cosine);
         Log($"queries: {queries.Length} x {queries[0].Length} ({(o.Cosine ? "normalized" : "raw")})");
         var dims = queries[0].Length;
 
@@ -120,9 +120,13 @@ internal static class RealDataBench
         else if (o.Reuse && engine.TryGetIndex(IndexName, out var existing) && existing.Checkpoint == "bench" && File.Exists(truthPath))
         {
             index = existing;
-            truth = JsonSerializer.Deserialize<Truth>(File.ReadAllText(truthPath))!;
+            var setTruthPath = TruthFile(o.IndexDir, o.QueryDir, queries.Length);
+            var usedTruth = File.Exists(setTruthPath) ? setTruthPath : truthPath;
+            truth = JsonSerializer.Deserialize<Truth>(File.ReadAllText(usedTruth))!;
             rows = truth.Rows;
             Log($"reusing index: {index.GetStatistics()}");
+            if (!o.RecomputeTruth)
+                Log($"ground truth from {Path.GetFileName(usedTruth)}");
             if (o.RecomputeTruth)
             {
                 // New query set on an existing index: stream the kept shards again for ground truth only.
@@ -141,7 +145,8 @@ internal static class RealDataBench
 
                 truth = gt.Result(n);
                 rows = n;
-                Log($"recomputed ground truth over {n:N0} rows in {gtw.Elapsed.TotalMinutes:F1} min");
+                File.WriteAllText(setTruthPath, JsonSerializer.Serialize(truth));
+                Log($"recomputed ground truth over {n:N0} rows in {gtw.Elapsed.TotalMinutes:F1} min; saved {Path.GetFileName(setTruthPath)}");
             }
         }
         else
@@ -149,8 +154,27 @@ internal static class RealDataBench
             if (engine.TryGetIndex(IndexName, out _) || engine.FailedIndexes.ContainsKey(IndexName))
                 engine.DropIndex(IndexName);
             index = engine.CreateIndex(definition);
-            (rows, truth) = Ingest(o, index, shardSource, scenarios, queries, sampler, report, Log);
+            // A second query set (e.g. image queries next to text ones) gets its ground truth in the same pass over
+            // the shards, for runs that delete shards as they go (1B): a later --reuse run with --query-dir set to
+            // it loads that truth instead of streaming the shards again. Fewer queries keep the extra cost below
+            // the insert time per shard.
+            GroundTruth? extraGt = null;
+            if (o.ExtraQueryDir is { } extraDir)
+            {
+                var extraQueries = ReadQueries(extraDir, o.ExtraQueries, o.Cosine);
+                extraGt = new GroundTruth(BuildScenarios(o with { Queries = extraQueries.Length }, ranks[0], ranks[1], start), extraQueries, o.MaxK);
+                Log($"extra ground truth: {extraQueries.Length} queries from {extraDir}");
+            }
+
+            (rows, truth) = Ingest(o, index, shardSource, scenarios, queries, extraGt, sampler, report, Log);
             File.WriteAllText(truthPath, JsonSerializer.Serialize(truth));
+            File.WriteAllText(TruthFile(o.IndexDir, o.QueryDir, queries.Length), JsonSerializer.Serialize(truth));
+            if (extraGt != null)
+            {
+                var extraPath = TruthFile(o.IndexDir, o.ExtraQueryDir!, extraGt.QueryCount);
+                File.WriteAllText(extraPath, JsonSerializer.Serialize(extraGt.Result(rows)));
+                Log($"saved {Path.GetFileName(extraPath)} ({extraGt.Seconds:F0} s of ground-truth work)");
+            }
             File.WriteAllText(shardsPath, JsonSerializer.Serialize(shardSource.RowsPerShard));
             File.WriteAllText(ingestPath, report["ingest"]!.ToJsonString());
 
@@ -322,7 +346,7 @@ internal static class RealDataBench
     // ------------------------------------------------------------------ ingest
 
     private static (long Rows, Truth Truth) Ingest(RealOptions o, VectorIndex index, ShardSource source, Scenario[] scenarios,
-        float[][] queries, ResourceSampler sampler, JsonObject report, Action<string> log)
+        float[][] queries, GroundTruth? extraGt, ResourceSampler sampler, JsonObject report, Action<string> log)
     {
         sampler.Phase = "ingest";
         var gt = new GroundTruth(scenarios, queries, o.MaxK);
@@ -373,7 +397,11 @@ internal static class RealDataBench
             var nextSeq = seq + 1;
             next = nextSeq < o.Shards ? Task.Run(() => Prepare(o, source, gt, nextSeq, ref waitSeconds, log)) : Task.FromResult<Prepared?>(null);
 
-            var gtTask = Task.Run(() => gt.Add(prepared.Docs));
+            var gtTask = Task.Run(() =>
+            {
+                gt.Add(prepared.Docs);
+                extraGt?.Add(prepared.Docs);
+            });
             var sw = Stopwatch.StartNew();
             var t = Stopwatch.StartNew();
             foreach (var doc in prepared.Docs)
@@ -424,6 +452,7 @@ internal static class RealDataBench
             ["insertOnlyRowsPerSecond"] = rows / insertSeconds,
             ["waitForDownloadSeconds"] = waitSeconds,
             ["groundTruthSeconds"] = gt.Seconds,
+            ["extraGroundTruthSeconds"] = extraGt?.Seconds,
             ["writeBytes"] = io1.Write - io0.Write,
             ["insertLatencyMs"] = insertHist.ToJson(),
             ["stoppedForDisk"] = stoppedForDisk,
@@ -733,19 +762,26 @@ internal static class RealDataBench
 
     // ------------------------------------------------------------------ helpers
 
-    private static float[][] ReadQueries(RealOptions o)
+    /// <summary>
+    /// Ground truth for one query set on this index: <c>truth-&lt;query dir name&gt;-&lt;queries&gt;.json</c>.
+    /// (<c>truth.json</c> is the set the index was built with, kept for older indexes.)
+    /// </summary>
+    private static string TruthFile(string indexDir, string queryDir, int queries) =>
+        Path.Combine(indexDir, $"truth-{Path.GetFileName(queryDir.TrimEnd('/', '\\'))}-{queries}.json");
+
+    private static float[][] ReadQueries(string queryDir, int max, bool cosine)
     {
-        var meta = JsonNode.Parse(File.ReadAllText(Path.Combine(o.QueryDir, "queries.json")))!;
-        var n = Math.Min(meta["rows"]!.GetValue<int>(), o.Queries);
+        var meta = JsonNode.Parse(File.ReadAllText(Path.Combine(queryDir, "queries.json")))!;
+        var n = Math.Min(meta["rows"]!.GetValue<int>(), max);
         var d = meta["dims"]!.GetValue<int>();
-        using var f = File.OpenRead(Path.Combine(o.QueryDir, "queries.vec"));
+        using var f = File.OpenRead(Path.Combine(queryDir, "queries.vec"));
         var buf = new byte[d * 4];
         var result = new float[n][];
         for (var i = 0; i < n; i++)
         {
             f.ReadExactly(buf);
             result[i] = MemoryMarshal.Cast<byte, float>(buf).ToArray();
-            if (o.Cosine)
+            if (cosine)
                 VectorMath.NormalizeInPlace(result[i]);
         }
 
@@ -872,6 +908,8 @@ internal static class RealDataBench
         }
 
         public double Seconds => _seconds;
+
+        public int QueryCount => _queries.Length;
 
         public void Add(IndexDocument[] docs)
         {
@@ -1390,6 +1428,8 @@ internal sealed record RealOptions
     public IReadOnlyList<int> ProbeScenarios { get; init; } = [0, 2];
     public IReadOnlyList<(string Key, double[] Values)> SweepOptions { get; init; } = [];
     public int Seed { get; init; } = 7;
+    public string? ExtraQueryDir { get; init; }
+    public int ExtraQueries { get; init; } = 300;
 
     public static RealOptions Parse(string[] args)
     {
@@ -1452,6 +1492,8 @@ internal sealed record RealOptions
                 ? so.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(x => (x.Split('=')[0], x.Split('=')[1].Split(',').Select(v => double.Parse(v, CultureInfo.InvariantCulture)).ToArray())).ToList()
                 : [],
             Seed = I("--seed", 7),
+            ExtraQueryDir = map.TryGetValue("--extra-query-dir", out var eq) ? eq : null,
+            ExtraQueries = I("--extra-queries", 300),
         };
     }
 }
