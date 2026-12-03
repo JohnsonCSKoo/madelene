@@ -129,7 +129,8 @@ Per vector at d = 768 with 18 tokens, measured on a 1M-row IVF segment of the 10
 On real data (DataComp CLIP vectors, 9-digit numeric ids, fewer tags per row) the 100M index measured 924 B per
 vector: int8 + scale 772, code + factor 100, ids, id hash and bloom ~30, postings ~8, time 8, IVF centroids ~6.
 The id part grows with the id: a 24-character ObjectId string adds ~16 B.
-Both were measured before format 3, which adds 1 B per row for the codebook reference (`refs.u8`).
+Both were measured before format 3, which adds 1 B per row for the codebook reference (`refs.u8`): the 100M index
+measures 925 B per vector in format 3.
 
 The int8 copy is 81–84 % of the disk, and it's the part a query barely touches, so it can sit on SSD while the codes
 stay in the page cache.
