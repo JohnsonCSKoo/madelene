@@ -486,6 +486,27 @@ internal static class RealDataBench
 
     private static void Compact(RealOptions o, VectorIndex index, Scenario[] scenarios, float[][] queries, ResourceSampler sampler, JsonObject report, Action<string> log)
     {
+        // Start the compaction phase from a clean heap: otherwise its memory peak is the ingest's uncollected
+        // garbage (bench documents, ground-truth heaps), which a compacting GC only reclaims a minute or two into
+        // the merges (round 3, 3 Dec: 21 GB "compaction peak" vs ≤ 3.5 GB heap for the merges themselves).
+        sampler.Phase = "pre-compaction-gc";
+        var gcWatch = Stopwatch.StartNew();
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        using (var self = Process.GetCurrentProcess())
+        {
+            var info = GC.GetGCMemoryInfo();
+            report["preCompactionGc"] = new JsonObject
+            {
+                ["seconds"] = gcWatch.Elapsed.TotalSeconds,
+                ["privateBytes"] = self.PrivateMemorySize64,
+                ["gcHeapBytes"] = info.HeapSizeBytes,
+                ["gcCommittedBytes"] = info.TotalCommittedBytes,
+            };
+            log($"pre-compaction GC: {gcWatch.Elapsed.TotalSeconds:F1} s; private {self.PrivateMemorySize64 / 1e9:F2} GB, " +
+                $"GC heap {info.HeapSizeBytes / 1e9:F2} GB, committed {info.TotalCommittedBytes / 1e9:F2} GB");
+        }
+
         sampler.Phase = "compaction";
         var before = index.GetStatistics();
         var io0 = ResourceSampler.IoCounters();
@@ -944,15 +965,28 @@ internal static class RealDataBench
 
         public int QueryCount => _queries.Length;
 
+        /// <summary>
+        /// Per-task heaps, reused across shards. Allocating a fresh set (1,600 heaps of k entries) per task per shard
+        /// made ~2.3 GB of garbage that reached gen2 before dying and inflated the ingest memory numbers (round 3,
+        /// 3 Dec heap dump).
+        /// </summary>
+        private sealed class Local(GroundTruth owner, int nq)
+        {
+            public readonly TopK[][] Heaps = owner._scenarios.Select(s => Enumerable.Range(0, s.Queries).Select(_ => new TopK(owner._k)).ToArray()).ToArray();
+            public readonly long[] Matched = new long[owner._scenarios.Length];
+            public readonly float[] Scores = new float[nq];
+            public readonly bool[] Match = new bool[owner._scenarios.Length];
+        }
+
+        private readonly ConcurrentBag<Local> _pool = new();
+
         public void Add(IndexDocument[] docs)
         {
             var sw = Stopwatch.StartNew();
             var nq = _queries.Length;
             var dims = _dims;
-            var locals = new ConcurrentBag<(TopK[][] Heaps, long[] Matched)>();
             Parallel.ForEach(Partitioner.Create(0, docs.Length, 2_048),
-                () => (Heaps: _scenarios.Select(s => Enumerable.Range(0, s.Queries).Select(_ => new TopK(_k)).ToArray()).ToArray(),
-                    Matched: new long[_scenarios.Length], Scores: new float[nq], Match: new bool[_scenarios.Length]),
+                () => _pool.TryTake(out var pooled) ? pooled : new Local(this, nq),
                 (range, _, local) =>
                 {
                     for (var r = range.Item1; r < range.Item2; r++)
@@ -986,19 +1020,24 @@ internal static class RealDataBench
 
                     return local;
                 },
-                local => locals.Add((local.Heaps, local.Matched)));
-            lock (this)
-            {
-                foreach (var (heaps, matched) in locals)
-                    for (var s = 0; s < _scenarios.Length; s++)
-                    {
-                        _matched[s] += matched[s];
-                        for (var q = 0; q < heaps[s].Length; q++)
-                            _heaps[s][q].Merge(heaps[s][q]);
-                    }
+                local =>
+                {
+                    lock (_heaps)
+                        for (var s = 0; s < _scenarios.Length; s++)
+                        {
+                            _matched[s] += local.Matched[s];
+                            for (var q = 0; q < local.Heaps[s].Length; q++)
+                                _heaps[s][q].Merge(local.Heaps[s][q]);
+                        }
 
+                    foreach (var perQuery in local.Heaps)
+                        foreach (var heap in perQuery)
+                            heap.Clear();
+                    Array.Clear(local.Matched);
+                    _pool.Add(local);
+                });
+            lock (this)
                 _seconds += sw.Elapsed.TotalSeconds;
-            }
         }
 
         public Truth Result(long rows) =>
@@ -1024,6 +1063,12 @@ internal static class RealDataBench
                 _heap.DequeueEnqueue(id, score);
                 _heap.TryPeek(out _, out _min);
             }
+        }
+
+        public void Clear()
+        {
+            _heap.Clear();
+            _min = float.NegativeInfinity;
         }
 
         public void Merge(TopK other)
