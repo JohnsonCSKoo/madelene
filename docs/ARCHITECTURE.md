@@ -272,7 +272,7 @@ after the first stage run unchanged.
 | 1-bit codes + factors | 100 B/vector | yes (page cache) |
 | int8 vectors, ids, postings, time | ~850 B/vector | yes (page cache) |
 | Centroids, term dictionaries, tombstones, segment metadata | ~7–10 B/vector | no (managed heap) |
-| Write buffer and buffers waiting to be sealed | (1 + `maxPendingSeals`) × `sealRows` × 3 KB at 768-d (2.25 GB at the defaults) | no |
+| Write buffer and buffers waiting to be sealed | (1 + `maxPendingSeals`) × `sealRows` × 3 KB at 768-d (3 GB at the defaults) | no |
 | A running merge | ~1 KB per merged row + the k-means sample (≤ 500k rows × 3 KB) | released after the merge |
 
 At 3B vectors the non-evictable part is ~21–30 GB, inside the 43 B/vector budget. Everything else is page cache:
@@ -284,8 +284,10 @@ benchmark under a 24 GB container limit, a process held ~11 GB of anonymous memo
 while its live heap was 0.14 GB. Since 0.2, compaction keeps rows as int8 instead of floats (about a third of the
 memory per row) and, at the end of each `Compact()` call, runs a blocking, compacting, aggressive collection that
 decommits the free memory (`releaseMemoryAfterCompaction`, on by default). It stops every thread while it runs:
-1.5–2.2 s after a 10M-row merge (with 1M-row merges the slowest query during compaction was 0.4 s). Hosts that need a low tail latency can turn it
-off. Measurements are in [Performance](#12-performance).
+1.5–2.2 s after a 10M-row merge in 0.2.0-alpha.2, and 0.2–0.45 s after compacting 20M–100M rows since merges stopped
+copying rows. `compactionGc: background` avoids the pause and leaves the memory to be decommitted over the next
+minutes. Hosts that need a low tail latency can choose it, or turn the collection off. Trade-offs:
+[Tune it](GUIDE.md#gc-pause-vs-memory-held); measurements are in [Performance](#12-performance).
 
 ## 12. Performance
 
