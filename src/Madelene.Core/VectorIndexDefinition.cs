@@ -35,9 +35,11 @@ public sealed record MadeleneIndexOptions
     /// Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's
     /// nearest centroid (SPANN's query-aware pruning), up to <see cref="MaxProbeFraction"/>. A query that sits
     /// close to one centroid probes few lists; one that is about equally far from many (a CLIP text query against
-    /// image vectors) probes more. 0 turns it off; <see cref="ProbeFraction"/> stays the minimum.
+    /// image vectors) probes more. 0 turns it off; <see cref="ProbeFraction"/> stays the minimum. At 0.1 (the
+    /// default), on 100M DataComp CLIP vectors, unfiltered text→image recall@24 rose from 0.733 to 0.886 for 11 ms
+    /// more p50 and 10–14 % less throughput; image→image queries probed almost no extra lists (0.896, same cost).
     /// </summary>
-    public double ProbeDistanceRatio { get; init; }
+    public double ProbeDistanceRatio { get; init; } = 0.1;
 
     /// <summary>Cap on adaptive probing, in the same units as <see cref="ProbeFraction"/>.</summary>
     public double MaxProbeFraction { get; init; } = 0.5;
@@ -88,16 +90,18 @@ public sealed record MadeleneIndexOptions
 
     /// <summary>
     /// Sealed write buffers waiting to be built into segments in the background. A writer that would exceed
-    /// it waits for the oldest seal. Each pending buffer stays searchable (exactly) until its segment is published.
+    /// it waits for the oldest seal (back-pressure: a writer that outruns sealing can wait over a second). Each pending
+    /// buffer stays searchable (exactly) until its segment is published, and holds <see cref="SealRows"/> × 4 B × dims.
     /// </summary>
-    public int MaxPendingSeals { get; init; } = 2;
+    public int MaxPendingSeals { get; init; } = 3;
 
     /// <summary>
     /// Pending seals built at the same time. One build runs at ~100k rows/s on 768-d vectors, mostly serial work
     /// (postings, ids, file writes), which capped one writer's ingest and made it wait at
-    /// <see cref="MaxPendingSeals"/>. Values above <see cref="MaxPendingSeals"/> have no effect.
+    /// <see cref="MaxPendingSeals"/>. Values above <see cref="MaxPendingSeals"/> have no effect. With 3 / 3 instead
+    /// of 2 / 2, the slowest insert of a 100M ingest at full speed fell from 2.2 s to 1.2 s.
     /// </summary>
-    public int SealThreads { get; init; } = 2;
+    public int SealThreads { get; init; } = 3;
 
     /// <summary>Compaction merges a bucket once it has this many segments.</summary>
     public int MergeFactor { get; init; } = 4;
@@ -113,9 +117,10 @@ public sealed record MadeleneIndexOptions
 
     /// <summary>
     /// How the collection after a compaction runs (when <see cref="ReleaseMemoryAfterCompaction"/> is on).
-    /// <see cref="CompactionGcMode.Compacting"/> is blocking and returns the most memory, but pauses every thread
-    /// (1.5–2.2 s after 10M-row merges). <see cref="CompactionGcMode.Background"/> runs a non-blocking gen-2
-    /// collection: no long pause, and the GC decommits the freed regions over the following collections.
+    /// <see cref="CompactionGcMode.Compacting"/> is blocking and returns the most memory at once, but pauses every
+    /// thread (0.2–0.45 s after compacting 20M–100M rows). <see cref="CompactionGcMode.Background"/> runs a
+    /// non-blocking gen-2 collection: no final pause, but ~4–5 GB stays committed after a 20M compaction until the
+    /// GC decommits the freed regions over the following collections.
     /// </summary>
     public CompactionGcMode CompactionGc { get; init; } = CompactionGcMode.Compacting;
 

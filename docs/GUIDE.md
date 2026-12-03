@@ -117,11 +117,13 @@ All are optional. The defaults target 768-d CLIP-like embeddings on NVMe.
 | `timeField` | none | Time path for buckets and retention. |
 | `bucket` | `1.00:00:00` | Width of a time bucket (`d.hh:mm:ss`). Aim for tens to hundreds of buckets across the data you keep. |
 | `sealRows` | 250,000 | Rows held in the in-memory write buffer before they are sealed into a segment. Bounds the buffer's RAM (3 KB per row at 768-d). |
-| `maxPendingSeals` | 2 | Full buffers waiting to be built into segments in the background. A writer that would exceed it waits for the oldest seal. Pending buffers stay searchable (exactly). |
-| `sealThreads` | 2 | Pending buffers built at the same time. One build runs at ~100k rows/s at 768-d. Values above `maxPendingSeals` have no effect. |
+| `maxPendingSeals` | 3 | Full buffers waiting to be built into segments in the background. A writer that would exceed it waits for the oldest seal. Pending buffers stay searchable (exactly). Each holds `sealRows` × 4 B × dims (0.75 GB at the defaults, 768-d). See [Insert stalls vs buffer memory](#insert-stalls-vs-buffer-memory). |
+| `sealThreads` | 3 | Pending buffers built at the same time. One build runs at ~100k rows/s at 768-d. Values above `maxPendingSeals` have no effect. |
 | `ivfMinRows` | 1,000,000 | Segments at least this large get an IVF layer; smaller ones are scanned flat. |
 | `ivfListsPerSqrtRow` | 2 | IVF lists per segment = this × √rows (2,000 lists for 1M rows). |
-| `probeFraction` | 0.1 | Floor on the IVF lists probed per query: this × mean lists per segment × √(IVF segments searched). Use 0.3 for text queries against image vectors (see [Tune it](#9-tune-it)). |
+| `probeFraction` | 0.1 | Floor on the IVF lists probed per query: this × mean lists per segment × √(IVF segments searched). See [Recall vs latency](#recall-vs-latency-and-throughput). |
+| `probeDistanceRatio` | 0.1 | Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's nearest centroid, up to `maxProbeFraction`. Queries close to one centroid (same modality) probe few extra lists; queries about equally far from many (text against image vectors) probe more. 0 turns it off. |
+| `maxProbeFraction` | 0.5 | Cap on adaptive probing, in `probeFraction` units. |
 | `probeCandidateFactor` | 8 | Lists are probed, best first across all searched segments, until they hold this × the rescore pool matching rows. |
 | `exactScanThreshold` | 100,000 | A segment with at most this many rows matching the filter is scanned whole instead of probed. |
 | `flatScanFraction` | 0.05 | A segment where the filter matches at most this fraction of the rows is also scanned whole: the nearest IVF lists hold few of a selective filter's rows. 0 turns it off. |
@@ -130,8 +132,10 @@ All are optional. The defaults target 768-d CLIP-like embeddings on NVMe.
 | `rescorePoolPerLimit` | 64 | The pool is capped at 10,000 or this × `limit`, whichever is larger. |
 | `mergeFactor` | 4 | Compaction merges a bucket once it has this many segments. |
 | `tombstoneRewriteRatio` | 0.2 | Compaction rewrites a segment once this fraction of its rows is deleted. |
-| `compactionThreads` | 0 (all cores) | Threads that build merged segments. They run on their own scheduler at below-normal priority, not the shared thread pool, so queries and the host's async work keep running during a merge. |
-| `releaseMemoryAfterCompaction` | true | At the end of each `Compact()` call, run a compacting GC that returns the merges' memory to the OS. It stops every thread while it runs: 1.5–2.2 s after a 10M-row merge. Turn it off where tail latency matters more than memory. |
+| `compactionThreads` | 0 (all cores) | Threads that build merged segments. They run on their own scheduler at below-normal priority, not the shared thread pool, so queries and the host's async work keep running during a merge. See [Compaction speed vs CPU](#compaction-speed-vs-cpu-and-memory). |
+| `releaseMemoryAfterCompaction` | true | At the end of each `Compact()` call, run a GC that returns the merges' memory to the OS (how: `compactionGc`). Turn it off if the host process manages GC itself. |
+| `compactionGc` | `compacting` | `compacting`: a blocking, compacting collection that returns the memory at once but stops every thread for 0.2–0.45 s. `background`: no final pause, but the memory stays committed for a few minutes. See [GC pause vs memory held](#gc-pause-vs-memory-held). |
+| `rescorePrefetchMinCandidates` | 0 (off) | Windows only: pools of at least this many candidates ask the OS to read their int8 vectors in one batch before rescoring. Measured slower on NVMe (cold rescore 60 vs 36 ms, warm 3.0 vs 0.9 ms), so it is off; it may help on slower storage. |
 | `rotationSeed` | fixed | Seed of the random rotation used by the 1-bit codes. Only read at creation. |
 
 The definition (with all options) is stored in the index's `index.json`. Options are read when the index opens.
@@ -270,7 +274,7 @@ Run these from a background job per index, not from the writer:
 * The engine's managed heap is small (~7–10 B per vector). Everything else is memory-mapped files in the page
   cache, which the OS evicts as needed.
 * The write buffer holds `sealRows` × 3 KB (768-d floats), plus up to `maxPendingSeals` full buffers waiting to
-  be sealed: 2.25 GB at the defaults.
+  be sealed: 3 GB at the defaults.
 * A merge holds ~1 KB per row of the segments it merges (int8 vector, id, terms) plus the k-means sample:
   about 1–1.5 GB for a 1M-row bucket. Size buckets so a bucket's rows fit comfortably; at 10M rows per
   bucket, a merge needs ~10–15 GB while it runs.
@@ -297,25 +301,98 @@ Back up MongoDB, not Madelene.
 
 ## 9. Tune it
 
-Start from the defaults and measure recall on your own vectors (see [Benchmark it](#10-benchmark-it)). Then:
+Start from the defaults and measure recall on your own vectors (see [Benchmark it](#10-benchmark-it)). Each
+option below trades one thing for another. The numbers show the size of each trade on one data set, so you can
+judge which way to move for your needs.
+
+**Reference setup** for the numbers in this section: 101.5M DataComp CLIP ViT-L/14 image vectors (768-d, cosine),
+100 daily buckets, compacted to 100 segments; one 24-core desktop (Core Ultra 9 285), 64 GB RAM, NVMe. Recall@24
+against exact search, `numCandidates` 360, no filter unless noted. Latencies are p50 with the index in the page
+cache; throughput is from 30-second runs of the same queries.
+
+### Recall vs latency and throughput
+
+`probeDistanceRatio` and `probeFraction` decide how many IVF lists a query scans. More lists means more recall,
+more rows scored and more time per query.
+
+| Setting | Text→image recall | Rows scored | p50 | QPS at 4 / 16 clients | Image→image recall |
+|---|---|---|---|---|---|
+| `probeDistanceRatio` 0, `probeFraction` 0.1 | 0.733 | 2.5M | 26 ms | 65 / 66 | 0.895 |
+| `probeDistanceRatio` 0, `probeFraction` 0.2 | 0.826 ¹ | 3.8M | 32 ms | | |
+| `probeDistanceRatio` 0, `probeFraction` 0.3 | 0.862 ¹ | 5.1M | 34 ms | | |
+| **`probeDistanceRatio` 0.1 (default)** | **0.886** | 7.5M | 37 ms | 56 / 59 | **0.896** |
+| `probeDistanceRatio` 0.2 | 0.898 ¹ | 7.6M | 39 ms | | |
+
+¹ On a 300-query subset, where the default scores 0.896.
+
+* **Same-modality queries** (image→image, text→text) sit close to one centroid. Adaptive probing adds almost no
+  lists for them (2.37M → 2.39M rows scored), so they get the default at no cost. Probing more buys them little:
+  0.88–0.90 at every setting above.
+* **Cross-modal queries** (text→image) are about equally far from many centroids, which were trained on the
+  stored vectors. That is where the extra lists go and where the extra recall comes from.
+* **To favour latency and throughput**, set `probeDistanceRatio` to 0: text recall 0.733 here, 10–14 % more
+  throughput. **To favour recall**, raise `probeDistanceRatio` to 0.2, or raise `probeFraction`, which raises the
+  floor for every query.
+* Selective filters are not affected: segments where the filter matches few rows are scanned whole
+  (`exactScanThreshold`, `flatScanFraction`), and score 0.95–0.98 at every setting.
+* `numCandidates` per query is the other lever: higher is more recall for more time, as in MongoDB. Below
+  `minRescorePool` (1,000) it has no effect.
+
+### Insert stalls vs buffer memory
+
+A full write buffer is sealed in the background while the writer continues. When `maxPendingSeals` buffers are
+already waiting, the writer waits for the oldest one. This is back-pressure: a writer that outruns sealing slows
+to the sealing rate instead of filling memory. Each pending buffer holds 0.75 GB at the defaults (`sealRows`
+250,000 × 768-d floats).
+
+| `sealThreads` / `maxPendingSeals` | Buffer memory (max) | Slowest insert, 100M ingest at full speed | Inserts > 1 s |
+|---|---|---|---|
+| 2 / 2 | 2.25 GB | 2.2 s | 2 |
+| **3 / 3 (default)** | 3 GB | 1.2 s | 2 |
+
+That ingest wrote 133k rows/s from one thread, more than sealing keeps up with as segments accumulate. A
+change-stream sync next to MongoDB writes far below that rate and does not wait. Under sustained bulk loads,
+stalls are expected rather than an error, and no setting guarantees an upper bound. To shorten them, raise both
+options together, at 0.75 GB per extra pending buffer.
+
+### GC pause vs memory held
+
+A merge allocates ~1 KB per row and drops it all when its segment is published. With
+`releaseMemoryAfterCompaction` on, the end of each `Compact()` call hands that memory back to the OS:
+
+| `compactionGc` | Pause at the end of `Compact()` | Private memory right after |
+|---|---|---|
+| **`compacting` (default)** | 0.33–0.45 s (20M rows), 0.2 s (100M) | 0.8 GB (20M), 1.5 GB (100M) |
+| `background` | none | 4.6–5.3 GB (20M), 3.7 GB (100M), returned over the next minutes |
+
+GC pauses during a merge reach 0.13–0.58 s in either mode, so `compacting` adds one more pause of about that size.
+Pick `background` if no pause may exceed what the merge itself causes and the process can hold a few GB for a few
+minutes after each compaction. Set `releaseMemoryAfterCompaction` to false if the host process manages GC itself.
+
+### Compaction speed vs CPU and memory
+
+`compactionThreads` (default 0: all logical processors) sets how many threads build merged segments. They run at
+below-normal priority on their own scheduler, so queries keep running. Compacting the reference index (506 sealed
+segments into 100) took 29 min at 62 % of the machine's CPU. Fewer threads leave more CPU to the host but merge
+more slowly: with half the cores, a 10M-row bucket merged 61 % slower.
+
+Peak private memory during that compaction was 14–21 GB, with a managed heap of up to 13 GB. To bound it, use
+smaller `bucket`s (a merge holds ~1 KB per row of the bucket it merges), or cap the GC with
+`DOTNET_GCHeapHardLimit` (see [Memory](#memory)).
+
+### Other symptoms
 
 | Symptom | Change |
 |---|---|
-| Recall too low on broad filters, text queries against image vectors | Raise `probeFraction` to 0.3: on DataComp at 100M, 0.724 → 0.847 unfiltered for 6 ms more p50. The IVF centroids are trained on the stored vectors, so the lists nearest a text query miss some of its neighbours. |
-| Recall too low on broad filters | Raise `probeCandidateFactor` (more rows scanned) or `minRescorePool` (more rows rescored). |
+| Recall still too low on broad filters | Raise `probeCandidateFactor` (more rows scanned) or `minRescorePool` (more rows rescored). |
 | Recall too low at large `limit` | Raise `rescorePoolPerLimit`. |
-| Broad queries too slow | Lower `probeCandidateFactor` / `probeFraction`; check `RowsScored` in the stats. |
 | Narrow filters too slow | Raise `exactScanThreshold` only if the matching rows are few; otherwise leave IVF probing on. |
 | Too many small segments | Lower `sealRows` only if the write buffer's RAM matters; otherwise compact more often. |
-| Merges use too much memory | Use smaller `bucket`s. |
-| Writer stalls while seals build | Raise `sealThreads` and `maxPendingSeals` together (each pending buffer is ~0.75 GB at 768-d). |
-| Query pauses at the end of a compaction | Set `releaseMemoryAfterCompaction` to false and let the GC decommit on its own. |
-
-`numCandidates` per query is the other lever: higher is more recall for more time, as in MongoDB.
 
 Options are read from `index.json` when an index opens. To change them on an existing index, drop and rebuild
-it, or (for the query-time options: `probe*`, `exactScanThreshold`, `flatScanFraction`, `*RescorePool*`) edit `index.json` while the
-index is closed.
+it, or (for the query-time options: `probe*`, `maxProbeFraction`, `exactScanThreshold`, `flatScanFraction`,
+`*RescorePool*`) edit `index.json` while the index is closed. An index keeps the values it was created with, so
+an index created before a default changed keeps the old value.
 
 ## 10. Benchmark it
 
