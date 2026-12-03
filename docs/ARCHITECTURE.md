@@ -92,6 +92,7 @@ only what queries touch, and the operating system's page cache decides the rest.
 <root>/<index name, %-escaped>~<instance id>/
   index.json          definition (mongot-style + options)
   rotation.f32        seeded random orthogonal rotation (d × d), fixed per index
+  codebook.f32        int8 codebook: up to 255 centroids the int8 vectors are relative to, trained once at the first seal
   manifest.json       live segments + tombstone generations + host checkpoint (temp file + atomic rename)
   seg-00000042/       one immutable segment, inside one time bucket
     meta.json           rows, clusters, time range, bucket, format version
@@ -99,8 +100,9 @@ only what queries touch, and the operating system's page cache decides the rest.
     clusters.i32        row ranges per cluster (rows are stored grouped by cluster)
     codes.u8            1-bit codes, d/8 bytes per row
     factors.f32         per-row correction factor for the 1-bit estimate
-    vectors.i8          int8 vectors for rescoring, d bytes per row
+    vectors.i8          int8 residuals (vector − codebook centroid) for rescoring, d bytes per row
     scales.f32          per-row int8 scale
+    refs.u8             per-row codebook reference (255 = stored as plain int8)
     time.i64            time column (Unix ms; MinValue = missing)
     ids.dat / ids.off   ids (UTF-8) and offsets
     idhash.u64 / .i32   sorted id hashes → rows (upsert/delete lookup)
@@ -127,6 +129,7 @@ Per vector at d = 768 with 18 tokens, measured on a 1M-row IVF segment of the 10
 On real data (DataComp CLIP vectors, 9-digit numeric ids, fewer tags per row) the 100M index measured 924 B per
 vector: int8 + scale 772, code + factor 100, ids, id hash and bloom ~30, postings ~8, time 8, IVF centroids ~6.
 The id part grows with the id: a 24-character ObjectId string adds ~16 B.
+Both were measured before format 3, which adds 1 B per row for the codebook reference (`refs.u8`).
 
 The int8 copy is 81–84 % of the disk, and it's the part a query barely touches, so it can sit on SSD while the codes
 stay in the page cache.
@@ -139,8 +142,24 @@ stay in the page cache.
   768-d) plus one correction factor. The estimated similarity is `⟨c, q⟩ + f · (2·S − Q)`, where `S` is the sum of
   the query's rotated components at the set bits. `S` is computed with 96 lookup tables of 256 entries (one per
   code byte), built once per query.
-* **int8 rescoring.** Each row also stores a symmetric int8 quantization of the (normalized) vector with a
-  per-row scale. The best 1-bit candidates are rescored with it. `exact: true` scores every matching row with it.
+* **int8 rescoring (residual, format 3).** Each row also stores a symmetric int8 quantization, with a per-row scale
+  `maxAbs / 127`, of its residual from the nearest centroid of an index-wide codebook, plus a one-byte reference to
+  that centroid. The residual is smaller than the vector, so the same 256 levels are finer: offline on 2M DataComp
+  images, exact search over the encoding goes from 0.978 to 0.995 tie-aware recall@24 (0.908 to ~0.94 by id) for
+  +1 B per row. The best 1-bit candidates are rescored with it. `exact: true` scores every matching row with it.
+  * The codebook (up to 128 spherical k-means centroids) is trained once, from the full-precision rows of the first seal
+    with at least 4,096 rows, and written before any segment refers to it. Seals before that store plain int8.
+  * It never changes, so compaction copies int8 rows unchanged. IVF centroids are per segment and change at every
+    merge; residuals from them would be re-encoded each time and pick up rounding error (offline, one merge already
+    loses half the gain).
+  * A row whose residual isn't smaller than the vector is stored as plain int8, so the encoding is never worse than
+    before. 64, 256 and 1,024 entries measured within 0.003 recall of 128; 128 keeps the per-seal assignment cheap.
+  * The `maxAbs / 127` scale is already optimal for this data. Offline on 1M DataComp vectors, rescoring the same
+    exact top-1000 pool: a scale fitted to the OSQ-style anisotropic loss (Elastic's Optimized Scalar Quantization,
+    λ = 0.1) lands on `maxAbs / 127` almost every time (identical squared error; text 0.9878 vs 0.9878, image 0.9675
+    vs 0.9665 recall@24). A fitted `[a, b]` interval (+4 B per row) is worse (text 0.958, image 0.918; 10× the
+    squared error), because that loss trades total error for error along the vector, which rescoring residuals
+    doesn't benefit from. fp16 rescoring was rejected because it doubles the largest part of the index.
 * **IVF.** Segments with at least `ivfMinRows` rows get spherical k-means centroids (2·√n lists, trained on a
   sample of up to 128 rows per list, at most 500k) and store their rows grouped by list.
 
