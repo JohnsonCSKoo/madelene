@@ -33,7 +33,8 @@ internal static class SegmentBuilder
 
         var n = rows.Count;
         var dims = definition.Dimensions;
-        var codeBytes = BinaryCodec.CodeBytes(dims);
+        var codeBits = definition.Options.CodeBits;
+        var codeBytes = BinaryCodec.CodeBytes(dims) * codeBits;
 
         // Vectors are decoded per row into scratch buffers (rows carried over by compaction are int8), so a
         // merge holds ~1 KB per row instead of 3 KB of floats. Only the k-means training sample is materialized.
@@ -108,7 +109,9 @@ internal static class SegmentBuilder
                     {
                         var i = first + k;
                         var src = order[start + i];
-                        factorChunk[i] = BinaryCodec.Encode(s.Rotated[k], codeChunk.AsSpan(i * codeBytes, codeBytes));
+                        factorChunk[i] = codeBits == 2
+                            ? BinaryCodec.Encode2(s.Rotated[k], codeChunk.AsSpan(i * codeBytes, codeBytes))
+                            : BinaryCodec.Encode(s.Rotated[k], codeChunk.AsSpan(i * codeBytes, codeBytes));
                         var int8 = vecChunk.AsSpan(i * dims, dims);
                         if (rows[src].Source is { } source)
                         {
@@ -197,6 +200,7 @@ internal static class SegmentBuilder
             Rows = n,
             Dimensions = dims,
             CodeBytes = codeBytes,
+            CodeBits = codeBits,
             Clusters = clusters,
             CodebookEntries = codebook.Count,
             MinTime = minTime,

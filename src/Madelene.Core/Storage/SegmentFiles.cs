@@ -67,6 +67,9 @@ internal sealed record SegmentMeta
     public int Rows { get; init; }
     public int Dimensions { get; init; }
     public int CodeBytes { get; init; }
+
+    /// <summary>Bits per dimension of the scan codes: 1, or 2 (sign plane then magnitude plane, CodeBytes/2 each).</summary>
+    public int CodeBits { get; init; } = 1;
     public int Clusters { get; init; }
 
     /// <summary>Entries of the index codebook when the segment was built (0: every row is plain int8).</summary>

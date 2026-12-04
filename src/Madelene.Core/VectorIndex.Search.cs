@@ -82,6 +82,7 @@ public sealed partial class VectorIndex
         _rotation.Apply(query, rotated);
         var lut = new float[BinaryCodec.CodeBytes(Definition.Dimensions) * 256];
         var querySum = BinaryCodec.BuildLookup(rotated, lut);
+        var intQuery = options.ScanQueryBits != 0 ? new IntQuery(rotated, options.ScanQueryBits) : null;
         var codeDots = _codebook.QueryDots(query);
 
         var phase = Stopwatch.StartNew();
@@ -145,7 +146,7 @@ public sealed partial class VectorIndex
             var itemKey = index << 32;
             local.Scored += request.Exact
                 ? ScanExact(item, itemKey, query, codeDots, pool, local.Pool)
-                : ScanCodes(item, itemKey, lut, querySum, pool, local.Pool);
+                : ScanCodes(item, itemKey, lut, querySum, intQuery, pool, local.Pool);
             return local;
         }, local =>
         {
@@ -412,17 +413,21 @@ public sealed partial class VectorIndex
         return count;
     }
 
-    private static unsafe long ScanCodes(WorkItem item, long itemKey, float[] lut, float querySum, ScanPool pool, ScanPool.Local local)
+    private static unsafe long ScanCodes(WorkItem item, long itemKey, float[] lut, float querySum, IntQuery? intQuery, ScanPool pool, ScanPool.Local local)
     {
         var seg = item.Segment;
         var codeBytes = seg.CodeBytes;
         var codes = seg.CodesPointer;
+        var twoBit = seg.Meta.CodeBits == 2;
+        var planeBytes = codeBytes / seg.Meta.CodeBits;
+        var qSum = intQuery?.QuantizedSum ?? querySum;
         var factors = seg.Factors;
         Span<int> rows = stackalloc int[RowBatch];
         long scored = 0;
         var min = System.Math.Max(local.Floor, pool.Floor);
         var position = item.Start;
         fixed (float* table = lut)
+        fixed (byte* planes = intQuery?.Planes)
         {
             int count;
             while ((count = NextRows(item, ref position, rows)) > 0)
@@ -431,8 +436,21 @@ public sealed partial class VectorIndex
                 for (var i = 0; i < count; i++)
                 {
                     var row = rows[i];
-                    var setSum = BinaryCodec.SumSetBits(codes + (long)row * codeBytes, codeBytes, table);
-                    var estimate = item.CentreDot + factors[row] * (2f * setSum - querySum);
+                    var code = codes + (long)row * codeBytes;
+                    // 1-bit: f·(2·S − Q). 2-bit, levels 2L−3 with L = 2·sign + low bit: f·(4·S_sign + 2·S_low − 3·Q).
+                    var sign = intQuery == null ? BinaryCodec.SumSetBits(code, planeBytes, table) : intQuery.SumSetBits(code, planes);
+                    float estimate;
+                    if (twoBit)
+                    {
+                        var low = intQuery == null
+                            ? BinaryCodec.SumSetBits(code + planeBytes, planeBytes, table)
+                            : intQuery.SumSetBits(code + planeBytes, planes);
+                        estimate = item.CentreDot + factors[row] * (4f * sign + 2f * low - 3f * qSum);
+                    }
+                    else
+                    {
+                        estimate = item.CentreDot + factors[row] * (2f * sign - qSum);
+                    }
                     if (estimate >= min) // false for NaN
                     {
                         if (local.Add(estimate, itemKey | (uint)row))

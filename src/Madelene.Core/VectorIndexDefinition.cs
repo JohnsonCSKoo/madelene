@@ -70,6 +70,21 @@ public sealed record MadeleneIndexOptions
     /// </summary>
     public int RescorePrefetchMinCandidates { get; init; }
 
+    /// <summary>
+    /// How the rotated query is held when codes are scored. 0: float32, summed with a 96 KB per-byte lookup table.
+    /// 4–8: quantized to that many bits per dimension and scored with AND + popcount over that many bit-planes
+    /// (RaBitQ's query quantization). Default 6: at 100M it matches the float table's recall (text 0.887 vs 0.886, image 0.896)
+    /// with +16–27 % throughput; 4 bits is a little faster but costs ~0.002 text recall.
+    /// </summary>
+    public int ScanQueryBits { get; init; } = 6;
+
+    /// <summary>
+    /// Bits per dimension of the stored scan codes. 1: RaBitQ sign codes (96 B at 768 dims). 2: sign plus a magnitude
+    /// bit, levels {-3,-1,1,3}·δ with a per-vector threshold fitted to maximise cosine (192 B). Applies to segments
+    /// built after it is set: +96 B per vector, ~1.8× scan cost, text recall +0.005–0.016 at 20M.
+    /// </summary>
+    public int CodeBits { get; init; } = 1;
+
     /// <summary>If a segment has this few rows matching the filter, scan them all instead of probing.</summary>
     public int ExactScanThreshold { get; init; } = 100_000;
 
@@ -161,7 +176,7 @@ public sealed record VectorIndexDefinition
             throw new ArgumentOutOfRangeException(nameof(Dimensions), Dimensions, "numDimensions must be between 8 and 8192.");
         if (Options.SealRows < 1 || Options.IvfMinRows < 2 || Options.MergeFactor < 2 || Options.MaxPendingSeals < 1 || Options.SealThreads < 1
             || Options.CompactionThreads < 0 || Options.FlatScanFraction is < 0 or > 1
-            || Options.ProbeDistanceRatio < 0 || Options.MaxProbeFraction < 0 || Options.RescorePrefetchMinCandidates < 0)
+            || Options.ProbeDistanceRatio < 0 || Options.MaxProbeFraction < 0 || Options.RescorePrefetchMinCandidates < 0 || Options.ScanQueryBits is not (0 or (>= 4 and <= 8)) || Options.CodeBits is not (1 or 2))
             throw new ArgumentException("Invalid index options.");
     }
 
@@ -225,6 +240,8 @@ public sealed record VectorIndexDefinition
                 RescorePoolFraction = m["rescorePoolFraction"]?.GetValue<double>() ?? options.RescorePoolFraction,
                 RescorePoolPerLimit = m["rescorePoolPerLimit"]?.GetValue<int>() ?? options.RescorePoolPerLimit,
                 RescorePrefetchMinCandidates = m["rescorePrefetchMinCandidates"]?.GetValue<int>() ?? options.RescorePrefetchMinCandidates,
+                ScanQueryBits = m["scanQueryBits"]?.GetValue<int>() ?? options.ScanQueryBits,
+                CodeBits = m["codeBits"]?.GetValue<int>() ?? options.CodeBits,
                 ReleaseMemoryAfterCompaction = m["releaseMemoryAfterCompaction"]?.GetValue<bool>() ?? options.ReleaseMemoryAfterCompaction,
                 CompactionGc = m["compactionGc"] is { } gc ? Enum.Parse<CompactionGcMode>(gc.GetValue<string>(), ignoreCase: true) : options.CompactionGc,
                 MergeFactor = m["mergeFactor"]?.GetValue<int>() ?? options.MergeFactor,
@@ -287,6 +304,8 @@ public sealed record VectorIndexDefinition
                 ["rescorePoolFraction"] = Options.RescorePoolFraction,
                 ["rescorePoolPerLimit"] = Options.RescorePoolPerLimit,
                 ["rescorePrefetchMinCandidates"] = Options.RescorePrefetchMinCandidates,
+                ["scanQueryBits"] = Options.ScanQueryBits,
+                ["codeBits"] = Options.CodeBits,
                 ["releaseMemoryAfterCompaction"] = Options.ReleaseMemoryAfterCompaction,
                 ["compactionGc"] = Options.CompactionGc.ToString().ToLowerInvariant(),
                 ["mergeFactor"] = Options.MergeFactor,

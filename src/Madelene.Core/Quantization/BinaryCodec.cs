@@ -34,6 +34,67 @@ internal static class BinaryCodec
         return sumAbs <= 0 ? 0f : (float)(sumSq / sumAbs);
     }
 
+    /// <summary>
+    /// 2-bit codes: plane 0 (bytes [0, n)) is the sign bit r_i &gt; 0, exactly the 1-bit code; plane 1 (bytes [n, 2n))
+    /// holds the low bit of the level L ∈ 0..3 (large |r_i| → ±3, chosen by a per-vector threshold). The reconstruction is f·(2L−3), L = 2·sign + magnitude,
+    /// i.e. levels ±1, ±3. The threshold maximises cos(r, 2L−3) over all |r_i| cut points; f = |r|² / Σ r_i(2L_i−3)
+    /// makes the estimate exact for q' = r. Returns f.
+    /// </summary>
+    public static float Encode2(ReadOnlySpan<float> rotatedResidual, Span<byte> code)
+    {
+        var dims = rotatedResidual.Length;
+        var n = CodeBytes(dims);
+        code.Clear();
+        Span<float> abs = dims <= 4096 ? stackalloc float[dims] : new float[dims];
+        double sumSq = 0, sumAbs = 0;
+        for (var i = 0; i < dims; i++)
+        {
+            var v = rotatedResidual[i];
+            abs[i] = System.Math.Abs(v);
+            sumSq += v * v;
+            sumAbs += abs[i];
+            if (v > 0)
+                code[i >> 3] |= (byte)(1 << (i & 7));
+        }
+
+        if (sumAbs <= 0)
+            return 0f;
+        // With the top k magnitudes at weight 3 and the rest at 1: Σ|r|w = sumAbs + 2·top_k, Σw² = dims + 8k.
+        Span<float> sorted = dims <= 4096 ? stackalloc float[dims] : new float[dims];
+        abs.CopyTo(sorted);
+        sorted.Sort();
+        double best = sumAbs / System.Math.Sqrt(dims), top = 0;
+        var bestK = 0;
+        for (var k = 1; k <= dims; k++)
+        {
+            top += sorted[dims - k];
+            var cos = (sumAbs + 2 * top) / System.Math.Sqrt(dims + 8.0 * k);
+            if (cos > best)
+            {
+                best = cos;
+                bestK = k;
+            }
+        }
+
+        double dot = sumAbs;
+        if (bestK > 0)
+        {
+            var threshold = sorted[dims - bestK];
+            var marked = 0;
+            // Ties at the threshold: mark exactly bestK dimensions.
+            for (var i = 0; i < dims && marked < bestK; i++)
+                if (abs[i] > threshold) { code[n + (i >> 3)] |= (byte)(1 << (i & 7)); dot += 2 * abs[i]; marked++; }
+            for (var i = 0; i < dims && marked < bestK; i++)
+                if (abs[i] == threshold) { code[n + (i >> 3)] |= (byte)(1 << (i & 7)); dot += 2 * abs[i]; marked++; }
+        }
+
+        // Level L = 2·sign + magnitude bit: for r_i ≤ 0 the large level (−3) is L = 0, so the stored bit is inverted.
+        for (var i = 0; i < dims; i++)
+            if (rotatedResidual[i] <= 0)
+                code[n + (i >> 3)] ^= (byte)(1 << (i & 7));
+        return (float)(sumSq / dot);
+    }
+
     /// <summary>Builds the per-byte lookup tables for a rotated query. Returns Q = Σ q'_i.</summary>
     public static float BuildLookup(ReadOnlySpan<float> rotatedQuery, float[] lut)
     {

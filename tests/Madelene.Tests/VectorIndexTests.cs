@@ -34,6 +34,54 @@ public sealed class VectorIndexTests
         Assert.True(filtered >= 0.90, $"filtered recall {filtered:F3}");
     }
 
+    [Theory]
+    [InlineData(1, 4)]
+    [InlineData(1, 6)]
+    [InlineData(2, 4)]
+    [InlineData(2, 8)]
+    public void IntegerQueryScanKeepsRecall(int codeBits, int queryBits)
+    {
+        using var tmp = new TempDirectory();
+        var docs = TestData.Documents(20_000, Dims, seed: 4, days: 1);
+        using var index = VectorIndex.Create(tmp.Path, TestData.Definition("iq", Dims, new MadeleneIndexOptions
+        {
+            SealRows = 5_000, IvfMinRows = 8_000, ExactScanThreshold = 100, Bucket = TimeSpan.FromDays(2),
+            CodeBits = codeBits, ScanQueryBits = queryBits,
+        }));
+        index.UpsertMany(docs);
+        index.Flush();
+        index.Compact(force: true);
+        Assert.Contains(index.Segments, s => s.Clusters > 1);
+        var recall = MeanRecall(index, docs, filter: null);
+        Assert.True(recall >= 0.90, $"codeBits {codeBits} queryBits {queryBits}: recall {recall:F3}");
+    }
+
+    [Fact]
+    public void TwoBitCodesSearchAndReopen()
+    {
+        using var tmp = new TempDirectory();
+        var docs = TestData.Documents(20_000, Dims, seed: 3, days: 1);
+        var options = new MadeleneIndexOptions
+        {
+            SealRows = 5_000, IvfMinRows = 8_000, ExactScanThreshold = 100, Bucket = TimeSpan.FromDays(2), CodeBits = 2,
+        };
+        using (var index = VectorIndex.Create(tmp.Path, TestData.Definition("b2", Dims, options)))
+        {
+            index.UpsertMany(docs);
+            index.Flush();
+            index.Compact(force: true);
+            Assert.Contains(index.Segments, s => s.Clusters > 1);
+            Assert.All(index.Segments, s => Assert.Equal(2, s.Meta.CodeBits));
+            var recall = MeanRecall(index, docs, filter: null);
+            Assert.True(recall >= 0.90, $"2-bit ivf recall {recall:F3}");
+        }
+
+        using var reopened = VectorIndex.Open(tmp.Path, "b2");
+        Assert.Equal(2, reopened.Definition.Options.CodeBits);
+        var again = MeanRecall(reopened, docs, filter: null);
+        Assert.True(again >= 0.90, $"2-bit recall after reopen {again:F3}");
+    }
+
     [Fact]
     public void ResidualInt8IsMoreAccurateThanPlainInt8AndSurvivesRecompaction()
     {

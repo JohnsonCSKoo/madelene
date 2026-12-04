@@ -95,6 +95,7 @@ internal static class RealDataBench
                 CompactionThreads = o.CompactionThreads,
                 SealThreads = o.SealThreads > 0 ? o.SealThreads : new MadeleneIndexOptions().SealThreads,
                 MaxPendingSeals = o.MaxPendingSeals > 0 ? o.MaxPendingSeals : new MadeleneIndexOptions().MaxPendingSeals,
+                CodeBits = o.CodeBits,
             },
         };
 
@@ -1504,6 +1505,7 @@ internal sealed record RealOptions
     public bool ResumeCompaction { get; init; }
     public int CompactionThreads { get; init; }
     public int SealThreads { get; init; }
+    public int CodeBits { get; init; } = 1;
     public ProcessPriorityClass? Priority { get; init; }
     public int MaxPendingSeals { get; init; }
     public IReadOnlyList<int> ProbeScenarios { get; init; } = [0, 2];
@@ -1566,6 +1568,7 @@ internal sealed record RealOptions
             ResumeCompaction = flags.Contains("--resume-compaction"),
             CompactionThreads = I("--compaction-threads", 0),
             SealThreads = I("--seal-threads", 0),
+            CodeBits = I("--code-bits", 1),
             Priority = map.TryGetValue("--priority", out var pr) ? Enum.Parse<ProcessPriorityClass>(pr.Replace("-", ""), ignoreCase: true) : null,
             MaxPendingSeals = I("--max-pending-seals", 0),
             ProbeScenarios = L("--probe-scenarios", x => int.Parse(x, CultureInfo.InvariantCulture), [0, 2]),
