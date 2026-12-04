@@ -1,6 +1,6 @@
 # Benchmarks
 
-**Start with [real-data.md](real-data.md):** DataComp CLIP vectors (12.8M to 1.0B) queried with CLIP text,
+Start with [real-data.md](real-data.md): DataComp CLIP vectors (12.8M to 1.0B) queried with CLIP text,
 BigANN DEEP and Text-to-Image at 100M, and how long a MongoDB write takes to become searchable, measured before
 and after the engine fixes they led to. Raw reports are in `bench-results/real-data/`.
 
@@ -22,7 +22,7 @@ The comparison and full-text reports were measured on experimental branches; the
 files are not part of this package, and their command lines use benchmark options that only exist on those
 branches. They are kept for their findings.
 
-The comparisons were measured against **Madelene 0.1**, before the 0.2 planner and memory changes, so their
+The comparisons were measured against Madelene 0.1, before the 0.2 planner and memory changes, so their
 Madelene figures are 0.1's (for example 13–117 ms p50 and ~29 QPS at 100M, where 0.2 measures 4.7–21.3 ms and
 112 QPS). Each report re-ran Madelene next to the other engine on a different day, so Madelene's own numbers vary
 a little between reports (432–515 QPS at 10M and 16 clients).
@@ -42,7 +42,7 @@ a little between reports (432–515 QPS at 10M and 16 clients).
 The comparisons reflect the versions, configurations, hardware and dates stated in each report, measured against
 one target (billions of filtered vectors on a single machine with ≤ 128 GB RAM). They are not general verdicts on
 those systems, which are designed for other deployments and may do better with other settings or newer releases.
-Corrections are welcome: open an issue with the setting or result you think is wrong.
+If you think a setting or result is wrong, open an issue with the details.
 
 ## The seven filters
 

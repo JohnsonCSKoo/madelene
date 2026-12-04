@@ -70,16 +70,16 @@ as the current code:
 
 What sets these numbers:
 
-* **Selective filters hold 0.92–0.96.** The ceiling of about 0.95 is the int8 rescore copy on dense CLIP
+* Selective filters hold 0.92–0.96. The ceiling of about 0.95 is the int8 rescore copy on dense CLIP
   neighbourhoods: `exact: true`, which scores every matching row with int8 vectors, reaches 0.946–0.958.
-* **Broad filters lose recall on IVF segments with text queries.** The centroids are trained on image vectors,
+* Broad filters lose recall on IVF segments with text queries. The centroids are trained on image vectors,
   so the lists nearest a caption miss some of its neighbours. `probeFraction` 0.1 (the new default) recovers
   part of it; 0.3 gives 0.847 unfiltered and 0.896 on the last 20 %, for 4–6 ms more p50. Same-modality queries do
   not have the problem: image queries on the 12.8M index lose 2.5 points on IVF, DEEP gets 0.932 at 0.1.
   `numCandidates` and `probeCandidateFactor` do not help; the loss is in list selection.
-* **Before compaction recall is higher for broad filters** (0.915 unfiltered on 506 flat segments) and lower
-  latency for selective ones; after it, broad queries are 7× faster.
-* **Busiest source and OR + NOT are slowest** because the filter, not the vector, picks the rows: 1.3–3.0M
+* Before compaction, recall is higher for broad filters (0.915 unfiltered on 506 flat segments) and latency is
+  lower for selective ones.
+* Busiest source and OR + NOT are slowest because the filter, not the vector, picks the rows: 1.3–3.0M
   int8-scored rows per query. They set the 16-client throughput.
 
 ## Writes, current code
@@ -141,11 +141,11 @@ amplification scale linearly; latency, throughput and upserts do not.
 
 ## Open questions
 
-* **Memory during compaction.** With parallel seals, two of three 20M runs kept up to 31 GB committed during a
+* Memory during compaction: With parallel seals, two of three 20M runs kept up to 31 GB committed during a
   10M-row merge (19–21 GB before), with the same 11–15 GB live heap. All of it is returned when the merge ends.
   The cause is not established.
-* **The forced GC after `Compact()`** (`releaseMemoryAfterCompaction`) stops all threads for 1.5–2.2 s after a
+* The forced GC after `Compact()` (`releaseMemoryAfterCompaction`) stops all threads for 1.5–2.2 s after a
   10M-row merge. With 1M-row buckets the slowest query during compaction was 0.4 s. Hosts that need low tail latency can turn it off.
-* **Max insert latency is still over 1 s** with 10M-row buckets (2.3 s). `sealThreads` 3 or `maxPendingSeals` 3
+* Max insert latency is still over 1 s with 10M-row buckets (2.3 s). `sealThreads` 3 or `maxPendingSeals` 3
   would likely close it, at one more 250k-row buffer (~0.8 GB at 768-d). Not measured.
-* **The current write path at 100M and 1B.** Parallel seals were measured at 20M; at 100M only the sync used them.
+* The current write path at 100M and 1B: Parallel seals were measured at 20M; at 100M only the sync used them.

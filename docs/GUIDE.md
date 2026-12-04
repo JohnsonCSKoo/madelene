@@ -70,7 +70,14 @@ dotnet build -c Release
 dotnet test
 ```
 
-There is no NuGet package yet. Reference the projects directly:
+Install the packages (prerelease):
+
+```bash
+dotnet add package Madelene.Core --prerelease
+dotnet add package Madelene.Mongo --prerelease   # if you sync from MongoDB
+```
+
+Or reference the projects directly when building from source:
 
 ```xml
 <ProjectReference Include="path/to/src/Madelene.Core/Madelene.Core.csproj" />
@@ -171,14 +178,13 @@ index.Flush(checkpoint: "my-feed-position");          // durable from here
 
 Writes are visible to queries immediately: the write buffer is searched exactly.
 
-**Durability.** There is no write-ahead log. Your change feed is the log. Store its position with `Flush`, and
+Durability: there is no write-ahead log; your change feed is the log. Store its position with `Flush`, and
 after a restart replay from `index.Checkpoint`. Every operation is idempotent (upsert and delete by id), so
 replaying more than needed is harmless. Writes after the last `Flush` are lost on a crash and come back with the
 replay. If you have no change feed, call `Flush` after every batch you can't afford to lose.
 
-**Threading.** Writes are serialized by a per-index lock: safe from several threads, but they don't run in
-parallel, so one writer thread per index is enough. Queries run concurrently
-with writes, seals and compactions: each query pins a consistent snapshot. Full buffers are sealed in the
+Threading: writes are serialized by a per-index lock. They're safe from several threads but don't run in
+parallel, so one writer thread per index is enough. Queries run concurrently with writes, seals and compactions: each query pins a consistent snapshot. Full buffers are sealed in the
 background; the writer waits only when `maxPendingSeals` buffers are already pending. Run `Compact` and
 `DeleteOlderThan` from a background job, not the writer.
 
@@ -263,11 +269,11 @@ The change stream needs a replica set (a single-node replica set is enough).
 
 Run these from a background job per index, not from the writer:
 
-* **Compaction**: `index.Compact()` every few minutes to hourly. It merges a bucket once it has `mergeFactor`
+* Compaction: `index.Compact()` every few minutes to hourly. It merges a bucket once it has `mergeFactor`
   segments and rewrites segments with ≥ 20 % deleted rows. A merge of 1M rows takes ~36 s on 24 cores. Merges run
   on their own below-normal-priority threads, so queries and the sync keep running (query p99 313 ms during a
   100M compaction, against 8.7 s when they shared the thread pool).
-* **Retention**: `index.DeleteOlderThan(DateTime.UtcNow - retention)` daily, then `Flush`.
+* Retention: `index.DeleteOlderThan(DateTime.UtcNow - retention)` daily, then `Flush`.
 
 ### Memory
 
@@ -303,10 +309,10 @@ Back up MongoDB, not Madelene.
 ## 9. Tune it
 
 Start from the defaults and measure recall on your own vectors (see [Benchmark it](#10-benchmark-it)). Each
-option below trades one thing for another. The numbers show the size of each trade on one data set, so you can
-judge which way to move for your needs.
+option below trades one thing for another; the numbers show how big each trade was on one data set, so you can
+judge which way to move.
 
-**Reference setup** for the numbers in this section: 101.5M DataComp CLIP ViT-L/14 image vectors (768-d, cosine),
+Reference setup for the numbers in this section: 101.5M DataComp CLIP ViT-L/14 image vectors (768-d, cosine),
 100 daily buckets, compacted to 100 segments; one 24-core desktop (Core Ultra 9 285), 64 GB RAM, NVMe. Recall@24
 against exact search, `numCandidates` 360, no filter unless noted. Latencies are p50 with the index in the page
 cache; throughput is from 30-second runs of the same queries.
@@ -326,13 +332,13 @@ more rows scored and more time per query.
 
 ¹ On a 300-query subset, where the default scores 0.896.
 
-* **Same-modality queries** (image→image, text→text) sit close to one centroid. Adaptive probing adds almost no
+* Same-modality queries (image→image, text→text) sit close to one centroid. Adaptive probing adds almost no
   lists for them (2.37M → 2.39M rows scored), so they get the default at no cost. Probing more buys them little:
   0.88–0.90 at every setting above.
-* **Cross-modal queries** (text→image) are about equally far from many centroids, which were trained on the
+* Cross-modal queries (text→image) are about equally far from many centroids, which were trained on the
   stored vectors. That is where the extra lists go and where the extra recall comes from.
-* **To favour latency and throughput**, set `probeDistanceRatio` to 0: text recall 0.733 here, 10–14 % more
-  throughput. **To favour recall**, raise `probeDistanceRatio` to 0.2, or raise `probeFraction`, which raises the
+* To favour latency and throughput, set `probeDistanceRatio` to 0: text recall 0.733 here, 10–14 % more
+  throughput. To favour recall, raise `probeDistanceRatio` to 0.2, or raise `probeFraction`, which raises the
   floor for every query.
 * Selective filters are not affected: segments where the filter matches few rows are scanned whole
   (`exactScanThreshold`, `flatScanFraction`), and score 0.95–0.98 at every setting.
@@ -369,7 +375,7 @@ A merge allocates up to a few GB and drops it all when its segment is published.
 | `background` | none | 4.6–5.3 GB (20M), 3.7 GB (100M), returned over the next minutes |
 
 GC pauses during a merge reach 0.1–0.6 s in either mode, so `compacting` adds one more pause of about that size.
-Pick `background` if no pause may exceed what the merge itself causes and the process can hold a few GB for a few
+Pick `background` if no pause can be longer than what the merge itself causes and the process can hold a few GB for a few
 minutes after each compaction. Set `releaseMemoryAfterCompaction` to false if the host process manages GC itself.
 
 ### Compaction speed vs CPU and memory
@@ -424,14 +430,13 @@ For real datasets, `tools/datasets/fetch.py` streams DataComp or BigANN vectors 
 fields derived from the data), and `Madelene.Bench real` ingests them while computing exact ground truth, then
 measures queries before, during and after compaction, throughput, mutations and option sweeps. The results are in
 [benchmarks/real-data.md](benchmarks/real-data.md). `tools/Madelene.SyncLatency` measures how long a MongoDB write
-takes to become searchable (`run-study.sh` runs the scenarios). The synthetic
-data is built to be hard (thin margins between the best matches), but it is still synthetic: it says where the
+takes to become searchable (`run-study.sh` runs the scenarios). The synthetic data is built to be hard (thin margins between the best matches), but it is still synthetic: it says where the
 costs are, not what recall you will get on real embeddings (it overstates text-to-image recall).
 
 ## 11. Limits
 
 * One process, one machine, no replication. Recovery is a rebuild from MongoDB.
-* With 10M-row buckets the writer can still wait up to ~2 s when two seals are pending (2 or 3 inserts in 20M).
+* With 10M-row buckets the writer can still wait up to ~2 s when `maxPendingSeals` buffers are pending (1–5 inserts of 1 s or more per 100M at the defaults; see Insert stalls vs buffer memory).
 * Filter values are doubles: int64 values above 2^53 and Decimal128 lose exactness. Positional paths (`a.0.b`)
   are not supported. The time field must be a BSON date.
 * `exact: true` is exact over int8 vectors, not float32.

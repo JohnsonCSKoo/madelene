@@ -1,6 +1,6 @@
 # Changelog
 
-How Madelene got here, iteration by iteration: what changed, why, and what was measured. Benchmarks are on
+What changed in each version, why, and what was measured. Benchmarks are on
 synthetic CLIP-like data on one 24-core desktop with 64 GB RAM and NVMe unless noted (the latest entry uses real
 embeddings). Reports are in `bench-results/` and [docs/benchmarks/](docs/benchmarks/README.md).
 
@@ -64,7 +64,7 @@ before), and the forced GC at the end of `Compact()` pauses every thread for 1.5
 
 ## 0.2.0: query cost that doesn't grow with segments, and memory that goes back after compaction
 
-Fixes for the costs the 100M benchmark and the SPTAG/SPFresh comparison found.
+Fixes for the costs found by the 100M benchmark and the SPTAG/SPFresh comparison.
 
 * **One probe budget across segments.** The IVF planner gave every segment the whole query's budget, so a broad
   query read ~9 % of every segment and its cost grew linearly with the segment count. Lists are now ranked by
@@ -117,7 +117,7 @@ No engine change; the 41 tests passed unchanged.
 
 All four were measured against Madelene 0.1, before the 0.2 changes.
 
-Each experiment ran the same harness, data, filters and ground truth as the engine's own benchmarks, behind the
+Each experiment used the same harness, data, filters and ground truth as the engine's own benchmarks, behind the
 same `$vectorSearch` contract (`IVectorSearchBackend`). The reports are included in
 [docs/benchmarks/](docs/benchmarks/README.md); the backend code is not part of this package.
 

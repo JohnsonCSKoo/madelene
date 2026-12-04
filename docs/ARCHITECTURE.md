@@ -27,7 +27,7 @@ machine with modest RAM, while MongoDB stays the system of record. Madelene is a
 dropped and rebuilt from MongoDB at any time, and it only returns ids and scores. The host hydrates documents
 from MongoDB and keeps its own exact rechecks.
 
-The design goal that drives every decision: **128 GB of RAM for 3 billion 768-d vectors**, about 43 bytes of RAM per
+Every design decision follows from one budget: **128 GB of RAM for 3 billion 768-d vectors**, about 43 bytes of RAM per
 vector for everything, and p50 latency under 1 s. So nothing per-vector has to live in RAM.
 Per-vector data lives on SSD and is memory mapped; RAM holds routing structures (IVF centroids, term
 dictionaries, tombstones) and whatever the page cache keeps.
@@ -92,7 +92,7 @@ only what queries touch, and the operating system's page cache decides the rest.
 <root>/<index name, %-escaped>~<instance id>/
   index.json          definition (mongot-style + options)
   rotation.f32        seeded random orthogonal rotation (d × d), fixed per index
-  codebook.f32        int8 codebook: up to 255 centroids the int8 vectors are relative to, trained once at the first seal
+  codebook.f32        int8 codebook: up to 255 centroids (128 are trained; see §6) the int8 vectors are relative to, trained once at the first seal
   manifest.json       live segments + tombstone generations + host checkpoint (temp file + atomic rename)
   seg-00000042/       one immutable segment, inside one time bucket
     meta.json           rows, clusters, time range, bucket, format version
@@ -188,8 +188,8 @@ compactions never change its answer midway.
      the row bitset) and at least the floor of `probeFraction × mean lists per segment × √(IVF segments)` lists.
 6. **Scan codes** for the chosen rows in parallel across cores, keeping the best `pool` estimates.
 7. **Rescore** the pool with int8 vectors.
-8. **Merge** with an exact scan of the in-memory write buffer and of buffers waiting to be sealed, drop duplicate ids (the buffer copy is newer and
-   wins), return the top `limit` with score `(1 + similarity) / 2`, MongoDB's normalization.
+8. **Merge** with an exact scan of the in-memory write buffer and of buffers waiting to be sealed, drop
+   duplicate ids (the buffer copy is newer and wins), return the top `limit` with score `(1 + similarity) / 2`, MongoDB's normalization.
 
 ### Why one shared probe budget
 
@@ -225,10 +225,11 @@ can fall back to MongoDB: null equality, `$exists`, `$regex`, whole-array equali
   at ~100k rows/s at 768-d, mostly serial work, so two sealers let one writer insert ~150k rows/s.
 * **Compaction** merges a bucket once it has `mergeFactor` segments, or rewrites a segment with more than
   `tombstoneRewriteRatio` deleted rows. Each live row is held as a reference to its source segment row (the
-  source segments stay referenced until the swap), not as a copy of its vector, and the build runs outside the write lock, decoding each row into per-thread buffers; only the k-means
-  sample is held as floats. Builds run on a dedicated scheduler (`compactionThreads`, all cores by default) at
+  source segments stay referenced until the swap), not as a copy of its vector. The build runs outside the write
+  lock and decodes each row into per-thread buffers; only the k-means sample is held as floats. Builds run on a dedicated scheduler (`compactionThreads`, all cores by default) at
   below-normal priority, not on the shared .NET thread pool: when they shared it, searches and the MongoDB sync
-  queued behind the merge for seconds to minutes. Under the lock it re-applies deletes that happened meanwhile and swaps the segments.
+  queued behind the merge for seconds to minutes. Then, under the lock, it re-applies deletes that happened
+  meanwhile and swaps the segments.
   Merged segments past `ivfMinRows` get an IVF layer. At the end of each `Compact()` call a compacting GC returns
   the merges' memory to the OS (see [Memory](#11-memory)).
 * **Retention**: `DeleteOlderThan` drops whole segments whose newest row is older than the cutoff, without
@@ -243,8 +244,8 @@ Lifecycle of a row: write buffer (float32, searchable at once) → sealed segmen
 * **No write-ahead log.** The host's change feed is the log. After a restart the host replays from
   `VectorIndex.Checkpoint`; every operation is idempotent (upsert by id, delete by id), so replaying more than
   necessary is harmless. Writes after the last flush are lost on a crash and come back with the replay.
-* **Flush(checkpoint)**: seal, wait for every queued seal, write new tombstone generations, write the manifest with the host's checkpoint,
-  then delete superseded tombstone files. The previous generation stays on disk until the manifest that stops
+* **Flush(checkpoint)**: seal, wait for every queued seal, write new tombstone generations, write the manifest with the
+  host's checkpoint, then delete superseded tombstone files. The previous generation stays on disk until the manifest that stops
   referencing it is durable. Every segment, tombstone and manifest file is fsynced before it is renamed into
   place. If a seal fails (e.g. disk full) its buffer stays queued and searchable, the failure is reported once and
   the build is retried, so a later checkpoint can never skip rows that were not written.
@@ -271,11 +272,9 @@ Lifecycle of a row: write buffer (float32, searchable at once) → sealed segmen
    become deletes. Each batch is applied as runs of `UpsertMany` / `DeleteMany`, in order. Every N changes or T
    seconds, store a checkpoint with the resume token through `FlushInBackground`, so the stream keeps applying
    while the seal builds (p99 commit → visible at 10k writes/s went from ~400 ms to 34–62 ms). A timestamp
-   checkpoint resumes after its time, not at it. Empty batches still advance the
-   token, so idle collections don't fall off the oplog.
-3. If the checkpoint is no longer in the oplog (errors 286/280, or 136 when the oplog rolls over under the
-   cursor), or the collection is dropped or renamed, and
-   `AutoResync` is on, drop and rebuild the index (at most 3 times in a row, so an oplog window shorter than a
+   checkpoint resumes after its time, not at it. Empty batches still advance the token, so idle collections don't fall off the oplog.
+3. If the checkpoint is no longer in the oplog (errors 286/280, or 136 when the oplog rolls over under the cursor),
+   or the collection is dropped or renamed, and `AutoResync` is on, drop and rebuild the index (at most 3 times in a row, so an oplog window shorter than a
    full scan fails loudly instead of looping). An interrupted backfill (segments but no checkpoint) restarts
    from an empty index.
 4. Documents whose vector is missing, the wrong size, NaN or all zeros are left out of the index instead of
@@ -311,7 +310,7 @@ minutes. Hosts that need a low tail latency can choose it, or turn the collectio
 
 ## 12. Performance
 
-This section is the synthetic benchmark, measured on 0.2.0-alpha.1 (`probeFraction` 0.03, seals on the writer's
+Everything in this section is the synthetic benchmark, measured on 0.2.0-alpha.1 (`probeFraction` 0.03, seals on the writer's
 thread). Real-data results, up to 1B vectors and with the current defaults, are in
 [benchmarks/real-data.md](benchmarks/real-data.md). They differ most for broad filters: text queries against
 image vectors reach 0.72–0.81 recall@24 on IVF segments at 100M, where the synthetic data gives 0.95–0.98.
@@ -434,13 +433,13 @@ operator), BM25 full-text search and hybrid rank fusion; its measurements are in
 ## 14. Known gaps
 
 * Upserts check every segment's bloom filter; at thousands of segments that dominates ingest. `UpsertMany`
-  spreads the checks across cores, and inserts known to be new (`Insert`) skip them. A next step is a per-bucket id range filter, or coupling checkpoints to seals so
-  change-stream inserts can always use `Insert`.
+  spreads the checks across cores, and inserts known to be new (`Insert`) skip them. Possible next steps: a per-bucket id range filter, or coupling
+  checkpoints to seals so change-stream inserts can always use `Insert`.
 * IVF centroids are trained on the stored vectors. Queries from another modality (CLIP text against image
   vectors) find fewer of their neighbours in the nearest lists: 0.72 unfiltered recall@24 at 100M with the
   default `probeFraction` 0.1, 0.85 with 0.3. Training on a mix of stored and query vectors, or adapting the
   probe count per query, are the next steps.
-* With 10M-row buckets the writer still waits up to ~2 s when both sealers are busy, and the GC kept up to
+* With 10M-row buckets the writer can still wait up to ~2 s when `maxPendingSeals` buffers are pending (1–5 inserts of 1 s or more per 100M at the defaults; see Insert stalls vs buffer memory), and the GC kept up to
   10 GB more memory committed during a merge in two of three runs with parallel seals (cause not established).
 * Compaction rewrites a whole bucket when updates touch it. With updates spread over every day (vectors or
   tags changed in place), every bucket is rewritten daily. Local list splits (as in SPFresh) would cut that.

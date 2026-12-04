@@ -11,20 +11,19 @@ Status: measured on synthetic data at 10M rows. 100M was **not run** for Milvus 
 
 For the design goal in [ARCHITECTURE.md](../ARCHITECTURE.md#1-goal-and-budget) (3B × 768-d, filtered by tenant/source/time/tokens, p50 < 1 s, ≤ 128 GB RAM, one
 machine), measured on this machine with the configurations below, **Milvus is not a fit for this target.**
-Milvus is designed as a distributed service sized across several nodes, which this single-machine budget rules
-out.
+Milvus is built to be a distributed service sized across several nodes, which a one-machine budget rules out.
 
-* **At 10M**, at the same recall (0.97–0.995), Milvus' best configurations are 2–25× slower per query, 8–25× on the broad
+* At 10M, at the same recall (0.97–0.995), Milvus' best configurations are 2–25× slower per query, 8–25× on the broad
   filters (`rabitq` p50 9.5–282 ms, `diskann` 10–131 ms vs Madelene 2.9–17 ms) and reach 16–35 QPS vs 432. Milvus ingests
   2.4× slower, and its indexes keep rebuilding for ~30 min after the data is in.
-* **RAM is the deciding problem.** Measured anonymous RAM per vector is 0.26–1.24 KB depending on the index
+* RAM is the deciding problem. Measured anonymous RAM per vector is 0.26–1.24 KB depending on the index
   (1.0 KB for the only IVF configuration with acceptable recall, even with everything memory-mapped). 3B vectors
   would need 0.8–3.7 TB of RAM against a 128 GB budget (43 B/vector); even 100M doesn't fit the memory this
   machine can give Milvus. Madelene keeps no per-vector data in RAM and ran 100M on a 64 GB host.
-* **Disk** is ~7× larger at steady state (65 GB vs 9.5 GB at 10M; 160+ GB during ingest and builds): Milvus keeps
+* Disk is ~7× larger at steady state (65 GB vs 9.5 GB at 10M; 160+ GB during ingest and builds): Milvus keeps
   float32 vectors in its binlogs (3.2 KB/vector) plus a WAL and index files (≈ 13 TB at 3B vs Madelene's 2.9 TB),
   and needs tuning to garbage-collect.
-* **Operations:** three stateful services (and a cluster of them at 3B) instead of a library, MongoDB filter
+* Operations: three stateful services (and a cluster of them at 3B) instead of a library, MongoDB filter
   semantics only through a translation layer that has to refuse some filters, and a second copy of the data.
 
 Milvus would make sense if the vectors were in a cluster with terabytes of RAM anyway, or for exact-recall
@@ -62,8 +61,8 @@ HNSW_SQ was not run: its index is RAM-resident (~9 GB at 10M plus the scalar dat
 filter matching 0.3% of rows that leaves too few matching rows in them and Milvus returns short results (1M smoke
 run: recall@24 0.36–0.56 on the two selective filters). The backend therefore counts the filter's matches first
 (`count(*)`, ~3 ms from the scalar indexes, included in the latency) and raises nprobe so that ~8 × numCandidates
-matching rows are probed, up to all lists — the same rule as Madelene's `ProbeCandidateFactor`
-(`MilvusBackendOptions.AdaptiveProbeFactor`). That fixed it (0.99 on both).
+matching rows are probed, up to all lists (`MilvusBackendOptions.AdaptiveProbeFactor`). That's the same rule as
+Madelene's `ProbeCandidateFactor`, and it fixed recall (0.99 on both).
 
 ## Results at 10M
 
@@ -99,18 +98,18 @@ Per filter, limit 24 / 360 candidates, repeat pass (recall@24 / p50 ms):
 
 What the numbers say:
 
-* **`rabitq`** reaches the same recall as Madelene, but its cost grows with the number of matching rows
+* `rabitq` reaches the same recall as Madelene, but its cost grows with the number of matching rows
   (tenant only 282 ms vs 17 ms) and it saturates at ~16 QPS: each query costs about a CPU-second across the
   36–38 segments. Memory diagnostics (cgroup `memory.stat`) show only 639 major faults during the whole query
   phase, so this is CPU, not the 14 GB limit. A second run on the same data reproduced it (12.4 / 17.9 / 16.7 QPS).
-* **`diskann`** has the best recall (it reranks with full float vectors from disk) and ~2× `rabitq`'s
+* `diskann` has the best recall (it reranks with full float vectors from disk) and ~2× `rabitq`'s
   throughput, but `numCandidates` → `search_list` makes limit 360 / 5,400 candidates cost up to a second, and it
   did 474k major page faults in the query phase (its disk reads go through the container's small page cache).
-* **`aisaq`** keeps the least in RAM after load, but with Milvus' defaults its recall on the 20–30% filters is
+* `aisaq` keeps the least in RAM after load, but with Milvus' defaults its recall on the 20–30% filters is
   0.49–0.53 at search_list 360; with search_list 5,400 (limit 360) it is 0.99+. It needs a larger search_list per
   filter selectivity than DiskANN, at a latency cost. Its RAM grows during queries (3.4 → 8.9 GB anonymous) as its
   read cache fills.
-* **Madelene** is 2–25× faster per query (8–25× on the broad filters), has 12–27× higher throughput at equal or better recall than every
+* Madelene is 2–25× faster per query (8–25× on the broad filters), has 12–27× higher throughput at equal or better recall than every
   Milvus configuration here, ingests 2.4× faster and is searchable sooner.
 
 Two more `rabitq` variants on the same data, to find a configuration that could scale (reports

@@ -1,17 +1,17 @@
 # Madelene
 
-Embedded, disk-resident **filtered vector search for MongoDB data**, with a `$vectorSearch`-compatible
-query surface. MongoDB stays the system of record; Madelene is a derived index you can drop and rebuild
+Madelene is an embedded, disk-resident filtered vector search engine for MongoDB data, queried with a
+`$vectorSearch`-compatible surface. MongoDB stays the system of record; Madelene is a derived index you can drop and rebuild
 at any time. It returns `_id`s and scores; MongoDB hydrates the documents.
 
-Built for the case where MongoDB's own vector index no longer fits in RAM: billions of 768-d embeddings on
+It's meant for when MongoDB's own vector index no longer fits in RAM: billions of 768-d embeddings on
 one machine with ~64–128 GB of RAM and NVMe storage.
 
 Install: `dotnet add package Madelene.Core --prerelease`, plus `Madelene.Mongo` for the MongoDB integration.
 
-> **Status: prototype (0.2).** Correctness is covered by tests (including a property test of the filter
-> engine and an end-to-end MongoDB change-stream test). Benchmarked on real CLIP embeddings up to 1B vectors
-> (see [Benchmarks](#benchmarks)). Read
+> Status: prototype (0.2). Correctness is covered by tests, including a property test of the filter
+> engine and an end-to-end MongoDB change-stream test. It has been benchmarked on real CLIP embeddings up to 1B
+> vectors (see [Benchmarks](#benchmarks)). Read
 > [Known gaps](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md#14-known-gaps) before using it for anything real.
 
 | Document | What it covers |
@@ -24,11 +24,11 @@ Install: `dotnet add package Madelene.Core --prerelease`, plus `Madelene.Mongo` 
 ## How it works (one paragraph)
 
 Writes land in an in-memory buffer that is searched exactly. The buffer is sealed into immutable,
-time-bucketed **segments** on disk: 1-bit RaBitQ-style codes (96 B/vector at 768-d) for fast scoring,
+time-bucketed segments on disk, with 1-bit RaBitQ-style codes (96 B/vector at 768-d) for fast scoring,
 int8 vectors (768 B) for rescoring, posting lists per filter value, a time column, and an IVF layer once a
 segment is large. A query prunes segments by time, turns the filter into a row bitset, scores codes
 (all matching rows when the filter is narrow, the nearest IVF lists otherwise), rescores the best
-candidates with int8 vectors and returns MongoDB-normalized scores. Nothing per-vector has to live in
+candidates with int8 vectors and returns MongoDB-normalized scores. Nothing per-vector has to stay in
 RAM. Details: [docs/ARCHITECTURE.md](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md).
 
 ## Projects
@@ -109,7 +109,7 @@ catch (FilterNotSupportedException)
 One desktop: 24 cores, 64 GB of RAM, one NVMe drive. Limit 24, `numCandidates` 360 (raised to the 1,000-row
 rescore floor), repeat pass. Recall is against exact float32 search over the rows matching the filter.
 
-**100M real vectors.** DataComp CLIP ViT-L/14 image vectors (768-d), queried with CLIP text vectors from captions
+100M real vectors (round 2, 30 Nov): DataComp CLIP ViT-L/14 image vectors (768-d), queried with CLIP text vectors from captions
 that were never ingested. 101.5M rows in 100 daily segments, 94 GB on disk, so the index does not fit in the page
 cache. Filter fields come from the data: the image's domain as the source, caption words as tags.
 
@@ -132,11 +132,11 @@ Mixing all seven filters: 33 QPS with 1 client, 52 QPS with 16 (p99 0.69 s). Dis
   unfiltered on the current code, for 11 ms more p50, while image→image queries (0.896) cost the same as before.
   The trade-off for each option is in the guide's [Tune it](docs/GUIDE.md#9-tune-it) section.
 
-**Writes.** One writer inserts 149k vectors/s (768-d, two 10M-row daily buckets). Next to MongoDB 8.0, a
+Writes: one writer inserts 149k vectors/s (768-d, two 10M-row daily buckets). Next to MongoDB 8.0, a
 document is searchable 2–5 ms (p50) after MongoDB commits it, with a p99 of 5–62 ms at 1,000–10,000 writes/s,
 including on a 91M-row index.
 
-**1.0B, measured on 0.2.0-alpha.1 only.** 1,011M DataComp vectors take 930 GB (14× the RAM). Ingest ran at 74k
+1.0B, measured on 0.2.0-alpha.1 only: 1,011M DataComp vectors take 930 GB (14× the RAM). Ingest ran at 74k
 vectors/s and bulk compaction took 14.6 h. Queries were disk-bound: 287 ms unfiltered p50, 6.2 QPS with 16
 clients. It has not been rerun since the fixes.
 
@@ -156,7 +156,7 @@ dotnet run -c Release --project tools/Madelene.Bench -- real --name dc100m --sha
   --query-dir D:/queries --dir D:/bench/dc100m --results bench-results --days 100
 ```
 
-**Measure with your own vectors and queries** (`--vectors/--query-vectors`) before choosing settings.
+Measure with your own vectors and queries (`--vectors/--query-vectors`) before you pick settings.
 
 ## Tests
 

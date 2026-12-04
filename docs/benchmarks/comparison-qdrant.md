@@ -296,23 +296,23 @@ Differences that remain:
 For the target (3B 768-d vectors, filtered queries, one machine with ≤ 128 GB of
 RAM), Qdrant does not fit and Madelene does.
 
-* **RAM.** Qdrant reaches the recall target only when the quantized vectors and the HNSW graph are in RAM
+* RAM: Qdrant reaches the recall target only when the quantized vectors and the HNSW graph are in RAM
   (int8: 1,448 B/vector, 4.3 TB at 3B). Every layout that comes near 43 B/vector gives up the recall
   target: 1-bit codes, everything memory-mapped. At 100M that layout already needs about 45 B/vector
   idle, and more while loading.
-* **Latency once the data exceeds RAM.** HNSW makes dependent random reads. At 100M, with the collection
+* Latency once the data exceeds RAM: HNSW makes dependent random reads. At 100M, with the collection
   11× larger than the container's memory, Qdrant's p50 was 0.2–6.4 s at limit 24 and 8–15 s at
   `numCandidates` 5,400, against 13–117 ms and 83–120 ms for Madelene 0.1 (0.2: 4.7–21.3 ms at limit 24). Madelene's index was also
   larger than RAM, but its IVF scans read sequentially.
-* **Disk and ingest.** Qdrant stores full-precision originals for rescoring: 2.7× Madelene's disk with
+* Disk and ingest: Qdrant stores full-precision originals for rescoring: 2.7× Madelene's disk with
   float16, 4.4× with float32. Without bulk mode (which needs RAM proportional to the data) it ingested
-  at 4–11k rows/s against Madelene's ~94k.
-* **Where Qdrant is better.** At 10M with int8 in RAM it is faster than Madelene on unfiltered and very
+  at 4–11k rows/s against Madelene's ~94k (this run).
+* Where Qdrant is better: At 10M with int8 in RAM it is faster than Madelene on unfiltered and very
   narrow filters (2–3 ms warm), its recall at large `numCandidates` is slightly higher, and it is a
   complete server: replication, sharding, snapshots and an HTTP/gRPC API. With enough RAM across several
   nodes (int8 at 3B is about 4.3 TB of RAM), it would meet the recall and latency targets that a single
   128 GB machine cannot.
-* **Filters.** Every `$vectorSearch` filter the parsers accept translates to Qdrant exactly (see above).
+* Filters: Every `$vectorSearch` filter the parsers accept translates to Qdrant exactly (see above).
   Semantics are not the obstacle; footprint is.
 
 Recommendation: keep Madelene for the single-node, disk-resident case. Qdrant is an option only for a

@@ -6,19 +6,19 @@
 **Short version.** SPFresh runs here without SPDK: SPTAG's main branch contains SPFresh's update code with a
 plain-file backend. Under the same 24 GB limit, on the same 10M rows and filters:
 
-* **Fresh results.** SPFresh kept results fresh through four days of churn, at flat recall@24 ~0.95. Static
+* Fresh results: SPFresh kept results fresh through four days of churn, at flat recall@24 ~0.95. Static
   SPTAG/SPANN can't update at all: it was stale (recall 0.46–0.87) until a nightly rebuild of nearly every day bucket.
-* **Madelene was ahead on:**
+* Madelene was ahead on:
   * recall: 0.977–0.999;
   * writes that are searchable at once: 16–40× faster than SPFresh;
   * broad-filter p50: 5–18 ms, vs 70–79 ms for SPFresh after four days;
   * disk: a third or less (951 B/vector).
-* **RAM is more mixed.** Madelene's managed heap is ~10 B/vector, and it was 58 B/vector of anon memory after the
+* RAM is more mixed: Madelene's managed heap is ~10 B/vector, and it was 58 B/vector of anon memory after the
   static queries. But after the daily compactions .NET's GC kept ~11 GB committed: more than SPTAG's 3.8–4.7 GB at
   10M. Version 0.2 returns that memory after each compaction. Per vector at 3B, either SPTAG layout needs ≥ 56 B/vector of pinned RAM: over the
   43 B budget.
-* **SPANN can't filter.** All the filtering had to be written around it.
-* **SPTAG problems found along the way.** It needed workarounds for a posting corruption, a build step that never
+* SPANN can't filter: All the filtering had to be written around it.
+* SPTAG problems found along the way: It needed workarounds for a posting corruption, a build step that never
   finishes, and search state shared between indexes in one process.
 
 Details and caveats below.
@@ -264,21 +264,21 @@ the other filters.)
 | 4 | 293 | 12.4 / 32.5 | 121 | 30.9 / 78.8 | 63 | 38.3 / 249.0 |
 | 16 | 433 | 34.6 / 98.9 | 130 | 114.3 / 315.6 | 179 | 53.6 / 356.3 |
 
-* **Recall.** Madelene holds 0.977–0.994. SPANN and SPFresh sit at 0.94–0.96 on the broad filters. That is a ceiling,
+* Recall: Madelene holds 0.977–0.994. SPANN and SPFresh sit at 0.94–0.96 on the broad filters. That is a ceiling,
   not a tuning gap: reading more posting lists stops helping (see calibration), and `exact: true` over the same int8
   vectors gets 0.963–0.992. SPTAG ranks by int8 distance with one global scale and no float rescoring; Madelene
   scales int8 per row and rescores its 1-bit candidates with them.
-* **Selective filters need the brute-force fallback.** Post-filtering alone falls to 0.746 (0.014 % filter) and,
+* Selective filters need the brute-force fallback: Post-filtering alone falls to 0.746 (0.014 % filter) and,
   at limit 360, 0.774 and 0.372. With the fallback, per-day SPANN reaches 0.979–0.992 at 14–35 ms where Madelene
   takes 3–9 ms. SPFresh reaches the same recall but takes 245 ms on the source filter (next point).
-* **SPFresh's single index costs latency on broad filters** (28–38 ms vs 7–20 ms): it reads 256 posting lists of one
+* SPFresh's single index costs latency on broad filters (28–38 ms vs 7–20 ms): it reads 256 posting lists of one
   big index; the per-day layout reads 64 per day bucket in parallel. Its 0.28 % source filter takes 245 ms. With 28k
   matching rows it is above the 20k brute-force threshold, so it is post-filtered through one 10M-row index. In
   per-day buckets each day has ~2.8k matches and goes to brute force.
-* **Throughput.** Madelene: 433 QPS at 16 clients. Per-day SPANN saturates at ~130 QPS: every unfiltered query fans
+* Throughput: Madelene: 433 QPS at 16 clients. Per-day SPANN saturates at ~130 QPS: every unfiltered query fans
   out to 10 indexes × 64 posting lists, read with `O_DIRECT`. SPFresh reaches 179 QPS at 16 clients, but its
-  single-client p95 is ~245 ms because of the source filter above.
-* **Madelene unconstrained (64 GB host) vs the 24 GB container:** the same recall to the third decimal, p50 within
+  single-client latency is ~245 ms on the source-filter query above.
+* Madelene unconstrained (64 GB host) vs the 24 GB container: the same recall to the third decimal, p50 within
   ±1.5 ms, 109/303/464 QPS vs 100/293/433. The limit doesn't bind Madelene at 10M.
 
 
@@ -353,20 +353,20 @@ Daily maintenance is therefore a near-full rebuild: 11 min at 10M on 24 cores, a
 **SPFresh.** Fresh at all times: recall before and after maintenance is identical every day, and it doesn't drift over
 four days. LIRE pays for that in I/O:
 
-* **Writes** are 16–40× slower than Madelene's: 1.9–3.2k inserts/s and 1.8–3.1k updates/s with 8 writer threads.
-* **Background work.** With SPTAG's default single background thread (`AppendThreadNum=1`), day 1 left a queue of
+* Writes are 16–40× slower than Madelene's: 1.9–3.2k inserts/s and 1.8–3.1k updates/s with 8 writer threads.
+* Background work: With SPTAG's default single background thread (`AppendThreadNum=1`), day 1 left a queue of
   8.5M split/reassign jobs: about 6.8 jobs per write, mostly reassigning the vectors around each split. The queue then
   shrank by only 10–16k jobs/min, i.e. 9–14 hours to drain. That run was stopped
   (`bench-results/bench-stream-sptag-spfresh-single-b2-append1-10000000x768-partial.log`). With 16 threads it drained
   in 9 minutes, and on days 2–4 it kept up during the writes. The price: writes and queries slowed while it ran, and
   query p99 during writes was 0.6–1.0 s.
-* **Postings collect garbage.** Deleted and superseded entries stay in posting lists until a split or merge rewrites
+* Postings collect garbage: Deleted and superseded entries stay in posting lists until a split or merge rewrites
   them. Data in use grew from 27.7 GB to 47.8 GB in four days (+73 %) for the same number of live rows. Broad-filter
   latency went from 28–38 ms to 70–79 ms, and the head count grew 28 %.
-* **Disk.** The posting file grows to its high-water mark and never shrinks. Blocks freed by splits are only reused
+* Disk: The posting file grows to its high-water mark and never shrinks. Blocks freed by splits are only reused
   after a `Checkpoint`, and day 1's burst pushed the file to 183 GB before the first checkpoint. Without checkpoints it
   grew by about 32 GB every day (291 GB after four days).
-* **Layout.** Per-day buckets are not an option: seeding a small index and growing it 20× corrupted a posting list
+* Layout: Per-day buckets are not an option: seeding a small index and growing it 20× corrupted a posting list
   (see "SPFresh layouts that failed"). So one index serves all time ranges, and time filters rely on the server's
   brute-force path.
 
@@ -416,20 +416,20 @@ through four days of 10 % inserts, 10 % retention, 2 % vector-moving updates and
 that: it is stale until a nightly rebuild of nearly every bucket. Madelene gets the same freshness another way, with a
 write buffer searched exactly plus tombstones, and at lower cost:
 
-* **Recall.** Madelene 0.977–0.999. SPTAG and SPFresh 0.94–0.96 on broad filters. That is a ceiling of SPTAG's int8
+* Recall: Madelene 0.977–0.999. SPTAG and SPFresh 0.94–0.96 on broad filters. That is a ceiling of SPTAG's int8
   storage without rescoring, not of search depth.
-* **Writes.** Madelene 52–73k/s. SPFresh 1.8–3.2k/s with 8 writers and 16 background threads, plus a day-1 backlog of
+* Writes: Madelene 52–73k/s. SPFresh 1.8–3.2k/s with 8 writers and 16 background threads, plus a day-1 backlog of
   8.5M jobs that would take 9–14 h to clear with SPTAG's default single background thread.
-* **Latency over time.** SPFresh's broad-filter p50 went from 28–38 to 70–79 ms as postings collected garbage.
+* Latency over time: SPFresh's broad-filter p50 went from 28–38 to 70–79 ms as postings collected garbage.
   Madelene's stayed at 5–18 ms after compaction.
-* **RAM.** Neither SPTAG layout fits 43 B/vector at 3B. The head index alone is ~32 B/vector at the lowest head ratio
+* RAM: Neither SPTAG layout fits 43 B/vector at 3B. The head index alone is ~32 B/vector at the lowest head ratio
   that kept recall near 0.95. SPFresh adds a ~0.5 KB block table per posting list. Both need an id map that SPTAG
   doesn't provide.
-* **Disk.** SPTAG/SPANN uses 3.1–4.1× Madelene's disk. SPFresh uses 2.9–5.1× in use, and more allocated.
-* **Filtering.** SPANN has no filter. Everything this workload needs (time pruning, filter records, the fallback for
+* Disk: SPTAG/SPANN uses 3.1–4.1× Madelene's disk. SPFresh uses 2.9–5.1× in use, and more allocated.
+* Filtering: SPANN has no filter. Everything this workload needs (time pruning, filter records, the fallback for
   selective filters, the id map) is server code around it, i.e. most of what Madelene already is. Post-filtering alone
   collapses on the selective filters (0.37–0.77).
-* **SPTAG problems found on the way:**
+* SPTAG problems found on the way:
   * a posting list corrupted when a small index grew fast;
   * the zero-replica refill effectively never finishes at 10M;
   * search workspaces are shared between indexes in one process;
@@ -446,10 +446,10 @@ didn't drift over four days, so this would save maintenance cost, not fix qualit
 
 * **100M.** Neither SPTAG layout fits the 24 GB limit at 100M, by the 10M measurements:
   * SPFresh's single-index build peaked at 11 GB RSS for 10M rows (VmHWM), mostly build-time vectors and candidate
-    lists that grow linearly: ~110 GB at 100M. It would also take over 4 hours to build at the measured 26–28 min per
+    lists that grow linearly: ~110 GB at 100M. It would also take over 4 hours to build at the measured ~28 min per
     10M, before any update is measured.
   * Per-day SPANN at 100M means 100 buckets. With dedicated search threads (needed for correct results, see Setup)
-    each bucket holds ~0.29 GB of SPTAG search workspaces: ~29 GB before the head indexes (3.2 GB) and id map (4 GB).
+    each bucket holds ~0.28 GB of SPTAG search workspaces: ~28 GB before the head indexes (3.2 GB) and id map (4 GB).
     Sharing threads across buckets would fit, but returns wrong results.
 
   Madelene at 100M is already measured (README; 0.7 GB heap, 952 B/vector). The 3B section extrapolates per vector
