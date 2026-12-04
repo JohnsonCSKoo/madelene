@@ -275,9 +275,10 @@ Run these from a background job per index, not from the writer:
   cache, which the OS evicts as needed.
 * The write buffer holds `sealRows` × 3 KB (768-d floats), plus up to `maxPendingSeals` full buffers waiting to
   be sealed: 3 GB at the defaults.
-* A merge holds ~1 KB per row of the segments it merges (int8 vector, id, terms) plus the k-means sample:
-  about 1–1.5 GB for a 1M-row bucket. Size buckets so a bucket's rows fit comfortably; at 10M rows per
-  bucket, a merge needs ~10–15 GB while it runs.
+* Merges run one bucket at a time and copy int8 rows without re-encoding them. The managed heap of a merge peaks at
+  about 3.5 GB for a 10M-row bucket, and less for smaller buckets. Private memory runs higher because Server GC
+  keeps freed memory committed for reuse: compacting a 100M index (100 buckets of ~1M rows) peaked at 5–9 GB
+  private.
 * At the end of each `Compact()` call the engine runs a compacting GC that hands the merges' memory back to the OS
   (`releaseMemoryAfterCompaction`). Without it, .NET's Server GC keeps the memory committed for reuse: in a 10M
   benchmark a process held ~11 GB after daily compactions while its live heap was 0.14 GB.
@@ -345,27 +346,29 @@ already waiting, the writer waits for the oldest one. This is back-pressure: a w
 to the sealing rate instead of filling memory. Each pending buffer holds 0.75 GB at the defaults (`sealRows`
 250,000 × 768-d floats).
 
-| `sealThreads` / `maxPendingSeals` | Buffer memory (max) | Slowest insert, 100M ingest at full speed | Inserts > 1 s |
+| `sealThreads` / `maxPendingSeals` | Buffer memory (max) | Slowest insert per 100M ingest at full speed | Inserts ≥ 1 s per 100M |
 |---|---|---|---|
-| 2 / 2 | 2.25 GB | 2.2 s | 2 |
-| **3 / 3 (default)** | 3 GB | 1.2 s | 2 |
+| 2 / 2 | 2.25 GB | 1.5–2.2 s (2 runs) | 2–5 |
+| **3 / 3 (default)** | 3 GB | 1.1–2.2 s (5 runs) | 1–5 |
+| 3 / 4 | 3.75 GB | 0.9–1.7 s (3 runs) | 0–2 |
 
-That ingest wrote 133k rows/s from one thread, more than sealing keeps up with as segments accumulate. A
-change-stream sync next to MongoDB writes far below that rate and does not wait. Under sustained bulk loads,
-stalls are expected rather than an error, and no setting guarantees an upper bound. To shorten them, raise both
-options together, at 0.75 GB per extra pending buffer.
+Those ingests wrote 127–139k rows/s from one thread (insert-only), faster than sealing keeps up with in bursts.
+Even then the 99th percentile insert took 7 µs: a handful of the 101M inserts waited, often for a seal slot plus
+a 0.2–0.35 s GC pause. A change-stream sync next to MongoDB writes far below that rate and does not wait. Under
+sustained bulk loads, stalls are expected rather than an error, and no setting guarantees an upper bound. Raising
+`maxPendingSeals` shortens them a little, at 0.75 GB per extra pending buffer.
 
 ### GC pause vs memory held
 
-A merge allocates ~1 KB per row and drops it all when its segment is published. With
+A merge allocates up to a few GB and drops it all when its segment is published. With
 `releaseMemoryAfterCompaction` on, the end of each `Compact()` call hands that memory back to the OS:
 
 | `compactionGc` | Pause at the end of `Compact()` | Private memory right after |
 |---|---|---|
-| **`compacting` (default)** | 0.33–0.45 s (20M rows), 0.2 s (100M) | 0.8 GB (20M), 1.5 GB (100M) |
+| **`compacting` (default)** | 0.33–0.45 s (20M rows), 0.2–0.36 s (100M) | 0.8 GB (20M), 1.4–2.25 GB (100M) |
 | `background` | none | 4.6–5.3 GB (20M), 3.7 GB (100M), returned over the next minutes |
 
-GC pauses during a merge reach 0.13–0.58 s in either mode, so `compacting` adds one more pause of about that size.
+GC pauses during a merge reach 0.1–0.6 s in either mode, so `compacting` adds one more pause of about that size.
 Pick `background` if no pause may exceed what the merge itself causes and the process can hold a few GB for a few
 minutes after each compaction. Set `releaseMemoryAfterCompaction` to false if the host process manages GC itself.
 
@@ -373,11 +376,11 @@ minutes after each compaction. Set `releaseMemoryAfterCompaction` to false if th
 
 `compactionThreads` (default 0: all logical processors) sets how many threads build merged segments. They run at
 below-normal priority on their own scheduler, so queries keep running. Compacting the reference index (506 sealed
-segments into 100) took 29 min at 62 % of the machine's CPU. Fewer threads leave more CPU to the host but merge
+segments into 100) took 29–34 min at 62 % of the machine's CPU. Fewer threads leave more CPU to the host but merge
 more slowly: with half the cores, a 10M-row bucket merged 61 % slower.
 
-Peak private memory during that compaction was 14–21 GB, with a managed heap of up to 13 GB. To bound it, use
-smaller `bucket`s (a merge holds ~1 KB per row of the bucket it merges), or cap the GC with
+Peak private memory during that compaction was 5–9 GB, with a managed heap of at most ~3.5 GB; most of the
+difference is memory Server GC keeps committed. To bound it, use smaller `bucket`s, or cap the GC with
 `DOTNET_GCHeapHardLimit` (see [Memory](#memory)).
 
 ### Other symptoms

@@ -224,8 +224,8 @@ can fall back to MongoDB: null equality, `$exists`, `$regex`, whole-array equali
   that hit it are carried over. The writer waits only when `maxPendingSeals` buffers are queued. One build runs
   at ~100k rows/s at 768-d, mostly serial work, so two sealers let one writer insert ~150k rows/s.
 * **Compaction** merges a bucket once it has `mergeFactor` segments, or rewrites a segment with more than
-  `tombstoneRewriteRatio` deleted rows. It reads the live rows as int8 vectors (about 1 KB per row in memory, not
-  3 KB of floats) and builds outside the write lock, decoding each row into per-thread buffers; only the k-means
+  `tombstoneRewriteRatio` deleted rows. Each live row is held as a reference to its source segment row (the
+  source segments stay referenced until the swap), not as a copy of its vector, and the build runs outside the write lock, decoding each row into per-thread buffers; only the k-means
   sample is held as floats. Builds run on a dedicated scheduler (`compactionThreads`, all cores by default) at
   below-normal priority, not on the shared .NET thread pool: when they shared it, searches and the MongoDB sync
   queued behind the merge for seconds to minutes. Under the lock it re-applies deletes that happened meanwhile and swaps the segments.
@@ -293,7 +293,7 @@ after the first stage run unchanged.
 | int8 vectors, ids, postings, time | ~850 B/vector | yes (page cache) |
 | Centroids, term dictionaries, tombstones, segment metadata | ~7–10 B/vector | no (managed heap) |
 | Write buffer and buffers waiting to be sealed | (1 + `maxPendingSeals`) × `sealRows` × 3 KB at 768-d (3 GB at the defaults) | no |
-| A running merge | ~1 KB per merged row + the k-means sample (≤ 500k rows × 3 KB) | released after the merge |
+| A running merge | row references, ids and terms + the k-means sample (≤ 500k rows × 3 KB): ~3.5 GB peak heap for a 10M-row merge | released after the merge |
 
 At 3B vectors the non-evictable part is ~21–30 GB, inside the 43 B/vector budget. Everything else is page cache:
 the more of the codes it holds, the faster unfiltered queries are.
