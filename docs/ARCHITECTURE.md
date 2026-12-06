@@ -178,10 +178,11 @@ compactions never change its answer midway.
 4. **Size the pool**: the number of 1-bit candidates to rescore is `max(numCandidates, minRescorePool,
    rescorePoolFraction × matched rows)`, capped at `max(10,000, rescorePoolPerLimit × limit)`.
 5. **Plan**:
-   * Exact queries, single-list segments and segments where at most `exactScanThreshold` rows, or at most
-     `flatScanFraction` (5 %) of the rows, match are scanned whole (only the matching rows are scored). The
-     fraction matters for large segments: the IVF lists nearest the query hold few of a selective filter's rows,
-     so probing them scored too few matching rows (recall 0.84 → 0.95 on 10M-row segments of real data).
+   * Exact queries, single-list segments and segments where at most `exactScanThreshold` rows match are
+     scanned whole (only the matching rows are scored). `flatScanFraction` (off by default) also scans segments
+     where at most that fraction of the rows match. On 10M-row segments that fit in RAM it raised recall
+     (0.84 → 0.95), but on an index larger than RAM a flat scan of scattered rows reads nearly every page of the
+     segment's codes: at 1B rows, 0.05 took a 2.95 % filter from 0.6 s to 29.9 s per query.
    * The other segments share **one probe budget**. The query's similarity to every centroid is computed (per
      segment, in parallel), each segment's lists are sorted best first, and a heap merges them across segments.
      Lists are taken best first until they hold `probeCandidateFactor × pool` matching rows (exact counts from

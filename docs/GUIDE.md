@@ -133,7 +133,7 @@ All are optional. The defaults target 768-d CLIP-like embeddings on NVMe.
 | `maxProbeFraction` | 0.5 | Cap on adaptive probing, in `probeFraction` units. |
 | `probeCandidateFactor` | 8 | Lists are probed, best first across all searched segments, until they hold this × the rescore pool matching rows. |
 | `exactScanThreshold` | 100,000 | A segment with at most this many rows matching the filter is scanned whole instead of probed. |
-| `flatScanFraction` | 0.05 | A segment where the filter matches at most this fraction of the rows is also scanned whole: the nearest IVF lists hold few of a selective filter's rows. 0 turns it off. |
+| `flatScanFraction` | 0 (off) | A segment where the filter matches at most this fraction of the rows is also scanned whole. It raises recall for selective filters on segments over 2M rows, but only use it when the index fits in RAM: at 1B rows on 64 GB, 0.05 made a 2.95 % filter take 29.9 s per query instead of 0.6 s (recall 0.974 vs 0.933). |
 | `minRescorePool` | 1,000 | Floor on the 1-bit candidate pool that is rescored with int8 vectors, so `numCandidates` below 1,000 has no effect. Following `numCandidates` below it cost up to 4 recall points on real data and saved under 1 ms. |
 | `rescorePoolFraction` | 0.001 | The pool is also raised to this fraction of the matching rows. |
 | `rescorePoolPerLimit` | 64 | The pool is capped at 10,000 or this × `limit`, whichever is larger. |

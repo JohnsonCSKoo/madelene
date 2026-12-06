@@ -89,11 +89,14 @@ public sealed record MadeleneIndexOptions
     public int ExactScanThreshold { get; init; } = 100_000;
 
     /// <summary>
-    /// Also scan a segment's matching rows whole when the filter matches at most this fraction of its rows.
-    /// The IVF lists nearest the query hold few of a selective filter's rows, so probing them scores too few
-    /// matching rows; scanning only the matching 1-bit codes is cheap in comparison. 0 turns it off.
+    /// Also scan a segment's matching rows whole when the filter matches at most this fraction of its rows
+    /// (0, the default, turns it off). It raises recall for selective filters on large segments, but the work grows
+    /// with segment size, and on an index larger than RAM a flat scan of rows scattered through the segment reads
+    /// nearly every page of its codes: at 1B rows (10M-row segments, 932 GB on 64 GB of RAM), 0.05 sent a 2.95 %
+    /// filter flat through every segment and took 29.9 s per query instead of 0.6 s (recall 0.974 vs 0.933).
+    /// Set it only when the index's codes fit in memory.
     /// </summary>
-    public double FlatScanFraction { get; init; } = 0.05;
+    public double FlatScanFraction { get; init; }
 
     /// <summary>
     /// Threads that build merged segments during compaction (k-means, encoding). They run on their own
