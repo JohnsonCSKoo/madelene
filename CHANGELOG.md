@@ -1,13 +1,13 @@
 # Changelog
 
 What changed in each version, why, and what was measured. Benchmarks are on
-synthetic CLIP-like data on one 24-core desktop with 64 GB RAM and NVMe unless noted (the latest entry uses real
-embeddings). Reports are in `bench-results/` and [docs/benchmarks/](docs/benchmarks/README.md).
+synthetic CLIP-like data on one 24-core desktop with 64 GB RAM and NVMe unless noted (the two latest entries use
+real embeddings). Reports are in `bench-results/` and [docs/benchmarks/](docs/benchmarks/README.md).
 
-## Unreleased (round 3)
+## 0.3.0-beta.1: residual int8, faster merges and 1B vectors
 
-Round 3 ran the real-data benchmarks again, up to 1.0B DataComp vectors, added a crash and fault test of the
-write path, and fixed what they found: low recall for text queries on IVF segments, int8 rescoring as the recall ceiling for image queries,
+The first beta. The real-data benchmarks ran again, up to 1.0B DataComp vectors, now with image→image queries next to
+text→image. A crash and fault test of the write path was added. This version fixes what they found: low recall for text queries on IVF segments, int8 rescoring as the recall ceiling for image queries,
 builds that differed between runs, a disk-full on a sealer thread that ended the process, and a flat-scan rule
 that made filtered queries take 30 s at 1B.
 
@@ -15,7 +15,8 @@ Before you upgrade:
 
 * **Segment format 3: rebuild existing indexes.** Segments now store residual int8 vectors and a codebook
   reference, and this version refuses to open older segment formats ("Rebuild the index."). An index built
-  with 0.2.0-alpha.2 or earlier has to be rebuilt.
+  with 0.2.0-alpha.2 or earlier has to be rebuilt. `CreateIndex` and `MongoIndexSync` throw for such an index until
+  you call `DropIndex`; see [Upgrade from 0.2](docs/GUIDE.md#upgrade-from-02).
 * **Stored options don't follow new defaults.** An index writes every option into its `index.json` when it is
   created and uses those values when it is opened. An index created with a build where `flatScanFraction` was
   0.05 or `probeDistanceRatio` was 0.1 keeps them until you change them.
@@ -38,9 +39,10 @@ Changes:
 * **`flatScanFraction` default 0.05 → 0 (off).** At 1B (10M-row segments, 932 GB on 64 GB of RAM) the 0.05 rule
   sent a 2.95 % filter flat through every segment: 29.8M scattered rows, reading nearly every page of the codes,
   29.9 s per query. With it off the same query probes IVF lists: 0.6 s, recall 0.974 → 0.933. Segments up to 2M
-  rows were never affected. Keep it for indexes whose codes fit in RAM.
+  rows were never affected. Set it again if your segments are larger than that and the codes fit in RAM: without it,
+  selective filters lose recall there.
 * **`sealThreads` and `maxPendingSeals` default 2 → 3.** At 100M, 1–5 inserts of 1 s or more per run (5 runs),
-  against 2–5 at 2/2.
+  against 2–5 at 2/2. Stalls are not bounded: the 1B ingest had 34, the slowest 13.8 s.
 * **Integer query scan** (`scanQueryBits`, default 6): the rotated query is quantized to 6 bit-planes and codes
   are scored with AND + popcount (AVX2) instead of a float lookup table. At 100M it matches the float table's
   recall (text 0.887 vs 0.886, image 0.896 vs 0.896) with 16-client throughput 61.2 → 70.9 QPS for text and
@@ -84,12 +86,18 @@ Measured against 0.2.0-alpha.2 on the same machine and data (100M: DataComp, tex
 
 | | 0.2.0-alpha.2 | Now |
 |---|---|---|
-| Recall@24 unfiltered, 100M text queries | 0.724 | 0.733 (0.886 with `probeDistanceRatio` 0.1) |
-| QPS at 16 clients, 100M text queries | 52.3 | 70.9 (`probeDistanceRatio` 0.1) |
+| Recall@24 unfiltered, 100M text→image | 0.724 | 0.733 (0.886 with `probeDistanceRatio` 0.1) |
+| Recall@24 unfiltered, 100M image→image | not measured | 0.895 |
+| Recall@24, the five selective filters, 100M text→image | 0.923–0.955 | 0.949–0.979 |
+| QPS at 16 clients, 100M text→image | 52.3 | 66.1 (70.9 with the integer scan and `probeDistanceRatio` 0.1) |
+| Compaction time, two 10M-row buckets | 18.5 min | 7.0–7.1 min |
+| Slowest query during that compaction | 1.5 s | 0.13–0.18 s |
 | Compaction time, 100M | 75.9 min | 29–34 min |
 | Disk per vector, 100M | 924 B | 925 B |
-| 1B compaction (alpha.1 baseline) | 876.9 min | 340.4 min |
-| 1B recall@24 / p50, tenant only, text queries (alpha.1 baseline; now from the option sweep) | 0.666 / 287 ms | 0.802 / 430 ms |
+| 1B compaction (alpha.1 baseline) | 14.6 h | 5.7 h |
+| 1B recall@24 / p50, tenant only, text→image (alpha.1 baseline; now from the option sweep) | 0.666 / 287 ms | 0.802 / 430 ms |
+| 1B recall@24 / p50, tenant only, image→image (same sweep) | not measured | 0.861 / 446 ms |
+| 1B QPS at 16 clients, text→image (alpha.1 baseline) | 6.2 | 0.87 with `probeDistanceRatio` 0.1; not measured at the default |
 
 ## 0.2.0-alpha.2: fixes from the real-data benchmarks
 

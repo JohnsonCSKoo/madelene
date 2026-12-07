@@ -9,7 +9,7 @@
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <Authors>Johnson Khoo</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <Version>0.2.0-alpha.2</Version>
+    <Version>0.3.0-beta.1</Version>
     <PackageProjectUrl>https://johnsoncskoo.github.io/madelene/</PackageProjectUrl>
     <RepositoryUrl>https://github.com/JohnsonCSKoo/madelene</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
