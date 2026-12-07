@@ -36,9 +36,9 @@ public sealed record MadeleneIndexOptions
     /// nearest centroid (SPANN's query-aware pruning), up to <see cref="MaxProbeFraction"/>. A query that sits
     /// close to one centroid probes few lists; one that is about equally far from many (a CLIP text query against
     /// image vectors) probes more. 0 (the default) turns it off; <see cref="ProbeFraction"/> stays the minimum.
-    /// Raise it for cross-modal recall: at 0.1, on 100M DataComp CLIP vectors, unfiltered text→image recall@24 rose
-    /// from 0.733 to 0.886 for 11 ms more p50 and 10–14 % less throughput; at 1B rows (index larger than RAM) from
-    /// 0.802 to 0.883 for a p50 of 1.19 s instead of 0.43 s. Image→image queries probe almost no extra lists.
+    /// Raise it for cross-modal recall. At 0.1 on 100M DataComp CLIP vectors, unfiltered text→image recall@24 rose
+    /// from 0.733 to 0.886 for 11 ms more p50 and 10–14 % less throughput. At 1B rows (index larger than RAM) it
+    /// rose from 0.802 to 0.883, but p50 went from 0.43 s to 1.19 s. Image→image queries probe almost no extra lists.
     /// </summary>
     public double ProbeDistanceRatio { get; init; }
 
@@ -90,12 +90,12 @@ public sealed record MadeleneIndexOptions
     public int ExactScanThreshold { get; init; } = 100_000;
 
     /// <summary>
-    /// Also scan a segment's matching rows whole when the filter matches at most this fraction of its rows
-    /// (0, the default, turns it off). It raises recall for selective filters on large segments, but the work grows
-    /// with segment size, and on an index larger than RAM a flat scan of rows scattered through the segment reads
-    /// nearly every page of its codes: at 1B rows (10M-row segments, 932 GB on 64 GB of RAM), 0.05 sent a 2.95 %
-    /// filter flat through every segment and took 29.9 s per query instead of 0.6 s (recall 0.974 vs 0.933).
-    /// Set it only when the index's codes fit in memory.
+    /// Also scan a segment's matching rows whole when the filter matches at most this fraction of its rows.
+    /// 0, the default, turns it off. Set it only when the index's codes fit in memory. It raises recall for
+    /// selective filters on large segments, but the work grows with segment size, and on an index larger than RAM
+    /// the matching rows are scattered, so the scan reads nearly every page of the segment's codes. At 1B rows
+    /// (10M-row segments, 932 GB on 64 GB of RAM), 0.05 sent a 2.95 % filter flat through every segment: 29.9 s
+    /// per query instead of 0.6 s (recall 0.974 vs 0.933).
     /// </summary>
     public double FlatScanFraction { get; init; }
 
