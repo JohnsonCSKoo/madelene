@@ -129,7 +129,7 @@ All are optional. The defaults target 768-d CLIP-like embeddings on NVMe.
 | `ivfMinRows` | 1,000,000 | Segments at least this large get an IVF layer; smaller ones are scanned flat. |
 | `ivfListsPerSqrtRow` | 2 | IVF lists per segment = this × √rows (2,000 lists for 1M rows). |
 | `probeFraction` | 0.1 | Floor on the IVF lists probed per query: this × mean lists per segment × √(IVF segments searched). See [Recall vs latency](#recall-vs-latency-and-throughput). |
-| `probeDistanceRatio` | 0 (off) | Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's nearest centroid, up to `maxProbeFraction`. Queries close to one centroid (same modality) probe few extra lists; queries about equally far from many (text against image vectors) probe more. Set 0.1 for more cross-modal recall (0.733 → 0.886 at 100M, 0.802 → 0.883 at 1B). It costs latency, a lot at 1B; see [Recall vs latency](#recall-vs-latency-and-throughput). |
+| `probeDistanceRatio` | 0 (off) | Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's nearest centroid, up to `maxProbeFraction`. Queries close to one centroid (same modality) probe few extra lists; queries about equally far from many (text against image vectors) probe more. Set 0.1 for more cross-modal recall (0.733 → 0.886 at 100M, 0.80 → 0.88–0.90 at 1B). It costs latency, a lot at 1B (p50 0.43 s → about 1.2 s unfiltered); see [Recall vs latency](#recall-vs-latency-and-throughput). |
 | `maxProbeFraction` | 0.5 | Cap on adaptive probing, in `probeFraction` units. |
 | `probeCandidateFactor` | 8 | Lists are probed, best first across all searched segments, until they hold this × the rescore pool matching rows. |
 | `exactScanThreshold` | 100,000 | A segment with at most this many rows matching the filter is scanned whole instead of probed. |
@@ -333,18 +333,26 @@ more rows scored and more time per query.
 ¹ On a 300-query subset, where `probeDistanceRatio` 0.1 scores 0.896.
 
 At 1B rows (1.01B vectors, 932 GB on a 64 GB machine, so most reads come from disk) the same trade costs far
-more time. Text queries, `probeDistanceRatio` 0 (default) vs 0.1:
+more time. Text queries, `probeDistanceRatio` 0 (default) vs 0.2, both from the same sweep on a warm cache
+(0.2 scans about as many rows as 0.1: 66.6M vs 60.4M, tenant only). Tenant only is 300 queries, the others 100:
 
-| Filter | Recall at 0 | p50 at 0 | Recall at 0.1 | p50 at 0.1 |
+| Filter | Recall at 0 | p50 at 0 | Recall at 0.2 | p50 at 0.2 |
 |---|---|---|---|---|
-| tenant only | 0.802 | 430 ms | 0.883 | 1,190 ms |
-| + busiest source (2.95 %) | 0.824 | 96 ms | 0.933 | 630 ms |
-| + tag OR + NOT (1.26 %) | 0.786 | 82 ms | 0.897 | 505 ms |
+| tenant only | 0.802 | 430 ms | 0.895 | 1,232 ms |
+| + busiest source (2.95 %) | 0.824 | 96 ms | 0.935 | 578 ms |
+| + tag OR + NOT (1.26 %) | 0.786 | 82 ms | 0.905 | 135 ms |
+| + last 20 % of time | 0.877 | 51 ms | 0.934 | 81 ms |
 
-Image→image queries at 1B score the same either way (tenant only: 0.861, p50 446 ms at 0 vs 471 ms at 0.1).
+At 0.1, the main query pass scored 0.883 tenant only (1,000 queries), 0.933 with the busiest source and 0.897
+with OR + NOT. Mid source, 2 tags and mid source + 5 % of time don't change (0.958–0.966), because their
+segments are scanned flat.
+
+Image→image queries at 1B don't gain anything: tenant only scores 0.861 at 0 (446 ms) and 0.862 at 0.2
+(388 ms), with the same 14.3M rows scanned at 0 as in the main pass. Recall and rows scanned are the same;
+the latency difference is run-to-run noise.
 
 * Same-modality queries (image→image, text→text) sit close to one centroid. Adaptive probing adds almost no
-  lists for them (2.37M → 2.39M rows scored), so raising it costs them nothing. Probing more buys them little:
+  lists for them (image→image at 100M: 2.37M → 2.39M rows scored), so raising it costs them nothing. Probing more buys them little:
   0.88–0.90 at every setting above.
 * Cross-modal queries (text→image) are about equally far from many centroids, which were trained on the
   stored vectors. That is where the extra lists go and where the extra recall comes from.

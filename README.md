@@ -128,8 +128,8 @@ Mixing all seven filters: 33 QPS with 1 client, 52 QPS with 16 (p99 0.69 s). Dis
 
 * Selective filters hold 0.92–0.96; the int8 rescore copy caps them at about 0.95.
 * Broad filters lose recall on IVF segments with text queries, because the centroids are trained on image
-  vectors. Adaptive probing (`probeDistanceRatio` 0.1) recovers most of it: 0.886 unfiltered, for 11 ms more
-  p50, and image→image queries (0.896) cost the same. It's off by default because it costs latency.
+  vectors. Adaptive probing (`probeDistanceRatio` 0.1) recovers most of it: 0.886 unfiltered at 100M, for 11 ms
+  more p50, and image→image queries (0.896) cost the same. It's off by default because it costs latency.
   The trade-off for each option is in the guide's [Tune it](docs/GUIDE.md#9-tune-it) section.
 
 Writes: one writer inserts 149k vectors/s (768-d, two 10M-row daily buckets). Next to MongoDB 8.0, a

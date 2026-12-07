@@ -38,7 +38,7 @@ public sealed record MadeleneIndexOptions
     /// image vectors) probes more. 0 (the default) turns it off; <see cref="ProbeFraction"/> stays the minimum.
     /// Raise it for cross-modal recall. At 0.1 on 100M DataComp CLIP vectors, unfiltered text→image recall@24 rose
     /// from 0.733 to 0.886 for 11 ms more p50 and 10–14 % less throughput. At 1B rows (index larger than RAM) it
-    /// rose from 0.802 to 0.883, but p50 went from 0.43 s to 1.19 s. Image→image queries probe almost no extra lists.
+    /// rose from 0.80 to 0.88–0.90, but p50 went from 0.43 s to about 1.2 s. Image→image queries probe almost no extra lists.
     /// </summary>
     public double ProbeDistanceRatio { get; init; }
 
