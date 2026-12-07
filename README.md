@@ -136,9 +136,24 @@ Writes: one writer inserts 149k vectors/s (768-d, two 10M-row daily buckets). Ne
 document is searchable 2–5 ms (p50) after MongoDB commits it, with a p99 of 5–62 ms at 1,000–10,000 writes/s,
 including on a 91M-row index.
 
-1.0B, measured on 0.2.0-alpha.1 only: 1,011M DataComp vectors take 930 GB (14× the RAM). Ingest ran at 74k
-vectors/s and bulk compaction took 14.6 h. Queries were disk-bound: 287 ms unfiltered p50, 6.2 QPS with 16
-clients. It has not been rerun since the fixes.
+1.0B (round 3, 5–7 Dec): 1,011M DataComp vectors in 931.6 GB (921 B/vector, 14× the RAM), so most reads
+come from disk. One writer ingested 146k rows/s (not counting waits for shard downloads). Bulk compaction of
+4,144 segments into 100 took 340 min (14.6 h on 0.2.0-alpha.1) with a 12.0 GB private-memory peak.
+Recall@24 / p50 at the defaults, from the option sweep (warm cache; tenant only on 300 queries, the others on 100):
+
+| Filter | Text→image | Image→image |
+|---|---|---|
+| tenant only (all 100 days) | 0.802 / 430 ms | 0.861 / 446 ms |
+| + busiest source (2.95 %) | 0.824 / 96 ms | 0.950 / 252 ms |
+| + mid source | 0.966 / 106 ms | 0.968 / 106 ms |
+| + 2 tags (AND) | 0.958 / 36 ms | 0.966 / 37 ms |
+| + tag OR + NOT (1.26 %) | 0.786 / 82 ms | 0.943 / 111 ms |
+| + last 20% of time | 0.877 / 51 ms | 0.902 / 44 ms |
+| + mid source + 5% of time | 0.962 / 34 ms | 0.980 / 35 ms |
+
+`probeDistanceRatio` 0.1 raises tenant-only text recall to 0.88–0.90 and its p50 to about 1.2 s.
+Mixed-filter load was only measured at 0.1: 0.69 / 0.85 / 0.87 QPS (text) and 1.72 / 2.25 / 2.46 QPS (image)
+at 1 / 4 / 16 clients. Retention dropped 10 days (101.5M rows) in 1.2 s.
 
 Details, the 20M and 1B runs, BigANN DEEP and Text-to-Image, and the open questions:
 [docs/benchmarks/real-data.md](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/benchmarks/real-data.md).

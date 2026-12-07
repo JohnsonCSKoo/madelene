@@ -4,6 +4,93 @@ What changed in each version, why, and what was measured. Benchmarks are on
 synthetic CLIP-like data on one 24-core desktop with 64 GB RAM and NVMe unless noted (the latest entry uses real
 embeddings). Reports are in `bench-results/` and [docs/benchmarks/](docs/benchmarks/README.md).
 
+## Unreleased (round 3)
+
+Round 3 ran the real-data benchmarks again on the alpha.2 code, up to 1.0B DataComp vectors, and fixed what they
+found: low recall for text queries on IVF segments, int8 rescoring as the recall ceiling for image queries,
+builds that differed between runs, a disk-full on a sealer thread that ended the process, and a flat-scan rule
+that made filtered queries take 30 s at 1B.
+
+Before you upgrade:
+
+* **Segment format 3: rebuild existing indexes.** Segments now store residual int8 vectors and a codebook
+  reference, and this version refuses to open older segment formats ("Rebuild the index."). An index built
+  with 0.2.0-alpha.2 or earlier has to be rebuilt.
+* **Stored options don't follow new defaults.** An index writes every option into its `index.json` when it is
+  created and uses those values when it is opened. An index created with a build where `flatScanFraction` was
+  0.05 or `probeDistanceRatio` was 0.1 keeps them until you change them.
+
+Changes:
+
+* **Residual int8 rescoring (format 3).** Each row's int8 vector is now its residual from the nearest centroid
+  of a fixed, index-wide codebook (128 trained entries, one-byte reference per row in `refs.u8`). The residual
+  is smaller than the vector, so the same 256 levels are finer: offline on 2M DataComp images, exact search over
+  the encoding goes from 0.908 to ~0.94 recall@24 by id (0.978 → 0.995 tie-aware), for +1 B per row. The
+  codebook is trained once, from the first seal with at least 4,096 rows, and never changes, so compaction copies
+  int8 vectors instead of re-encoding them. Rows whose residual isn't smaller than the vector are stored as plain
+  int8, so no row is encoded worse than before.
+* **Adaptive probing** (`probeDistanceRatio`, `maxProbeFraction`): a query also probes every list whose centroid
+  is within (1 + ratio) × the nearest centroid's distance, capped by `maxProbeFraction`. It helps queries that
+  are about equally far from many centroids, which is what text queries against image vectors look like. Off by
+  default: at 100M, 0.1 raised unfiltered text→image recall@24 from 0.733 to 0.886, but at 1B (index larger than
+  RAM) it took tenant-only p50 from 0.43 s to about 1.2 s. Image→image queries don't gain from it. Set 0.1 to
+  favour cross-modal recall; [GUIDE](docs/GUIDE.md#recall-vs-latency-and-throughput) has the trade-off.
+* **`flatScanFraction` default 0.05 → 0 (off).** At 1B (10M-row segments, 932 GB on 64 GB of RAM) the 0.05 rule
+  sent a 2.95 % filter flat through every segment: 29.8M scattered rows, reading nearly every page of the codes,
+  29.9 s per query. With it off the same query probes IVF lists: 0.6 s, recall 0.974 → 0.933. Segments up to 2M
+  rows were never affected. Keep it for indexes whose codes fit in RAM.
+* **`sealThreads` and `maxPendingSeals` default 2 → 3.** At 100M, 1–5 inserts of 1 s or more per run (5 runs),
+  against 2–5 at 2/2.
+* **Integer query scan** (`scanQueryBits`, default 6): the rotated query is quantized to 6 bit-planes and codes
+  are scored with AND + popcount (AVX2) instead of a float lookup table. At 100M it matches the float table's
+  recall (text 0.887 vs 0.886, image 0.896 vs 0.896) with 16-client throughput 61.2 → 70.9 QPS for text and
+  69.6 → 80.6 for image. 0 keeps the float table.
+* **2-bit codes** (`codeBits`, default 1): 2 adds a level plane for +96 B per vector. At 20M, text recall
+  +0.005–0.016, image unchanged, text scan ~1.8× slower. Segments built before read as 1.
+* **Scan pool without heaps.** The 1-bit stage kept a full top-k heap per thread and merged them under a lock,
+  about half the scan time at 100M. It now appends to per-thread buffers, trims with quickselect and selects
+  once at the end, with ties broken by plan order, so the pool no longer depends on thread timing. Filtered scans
+  walk the mask's set bits a word at a time. On 2M images: 1-bit scan 2.0 → 1.1 ms, p50 3.8 → 2.2 ms.
+* **Planner skips empty work.** Filtered queries that scan IVF segments flat no longer compute the query's dot
+  with every centroid (~200k at 100M, 12–15 ms of plan time) or queue lists the filter leaves empty; exact
+  search skips centroid dots too. Results are unchanged.
+* **Faster kernels.** `Dot4` / `MatVec4` share each load of a centroid or matrix row across four vectors (~2× per
+  dot product in k-means assignment, same labels); `DotInt8` has an AVX2 path (~7× the scalar loop).
+  Rescoring visits candidates in storage order.
+* **Rescore prefetch off by default** (`rescorePrefetchMinCandidates` 0): at 100M it was slower both cold (60 vs
+  36 ms) and warm (3.0 vs 0.9 ms).
+* **Compaction rows reference their source segment** instead of holding a 768-byte int8 copy each: ~0.8 GB less
+  heap per million merged rows.
+* **Deterministic compaction.** Merges read buckets in key order and segments in id order, so the same writes
+  compact to byte-identical segments however the parallel sealers ordered them (before, every segment file of
+  a 4M-row index built twice differed).
+* **Crash and fault testing.** `MADELENE_FAULT=point:n:crash|diskfull` crashes the process or throws a disk-full
+  error at a chosen write-path point; `tools/Madelene.CrashTest` kills a syncing child process at random and
+  checks the index after every restart. Fixed from it:
+  * A disk-full while saving tombstones or the manifest on a sealer thread ended the host process. It's now
+    reported to a writer like a failed build, and checkpoints waiting on that seal stay pending.
+  * Open failed, and a host would rebuild the index, when another process (most likely an antivirus scan) held
+    a leftover file the cleanup wanted to delete. Cleanup is now best effort and retries on the next open.
+  * Documented: a document deleted and re-inserted during the initial sync's collection scan can come back
+    twice; the delete replayed from the scan's start removes both, and search de-duplicates ids meanwhile.
+* **`compactionGc`**: `compacting` (default, unchanged) or `background` for a non-blocking gen-2 collection after
+  a compaction.
+* Tools: `Madelene.Bench real` gains a second query set in the same pass (`--extra-query-dir`), tie-aware recall,
+  GC memory columns, `--seal-threads`, `--max-pending-seals`, `--compaction-gc`, `--code-bits` and `--priority`.
+* 137 tests (58 in alpha.2), including same writes → same segments and open with a held leftover file.
+
+Measured against 0.2.0-alpha.2 on the same machine and data (100M: DataComp, text queries, defaults unless noted;
+1B: the baseline is 0.2.0-alpha.1, the last 1B run before this one):
+
+| | 0.2.0-alpha.2 | Now |
+|---|---|---|
+| Recall@24 unfiltered, 100M text queries | 0.724 | 0.733 (0.886 with `probeDistanceRatio` 0.1) |
+| QPS at 16 clients, 100M text queries | 52.3 | 70.9 (`probeDistanceRatio` 0.1) |
+| Compaction time, 100M | 75.9 min | 29.1–29.7 min |
+| Disk per vector, 100M | 924 B | 925 B |
+| 1B compaction (alpha.1 baseline) | 876.9 min | 340.4 min |
+| 1B recall@24 / p50, tenant only, text queries (alpha.1 baseline; now from the option sweep) | 0.666 / 287 ms | 0.802 / 430 ms |
+
 ## 0.2.0-alpha.2: fixes from the real-data benchmarks
 
 The first benchmarks on real embeddings (DataComp CLIP vectors from 12.8M to 1.0B, BigANN DEEP and Text-to-Image
