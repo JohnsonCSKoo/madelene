@@ -6,8 +6,8 @@ embeddings). Reports are in `bench-results/` and [docs/benchmarks/](docs/benchma
 
 ## Unreleased (round 3)
 
-Round 3 ran the real-data benchmarks again on the alpha.2 code, up to 1.0B DataComp vectors, and fixed what they
-found: low recall for text queries on IVF segments, int8 rescoring as the recall ceiling for image queries,
+Round 3 ran the real-data benchmarks again, up to 1.0B DataComp vectors, added a crash and fault test of the
+write path, and fixed what they found: low recall for text queries on IVF segments, int8 rescoring as the recall ceiling for image queries,
 builds that differed between runs, a disk-full on a sealer thread that ended the process, and a flat-scan rule
 that made filtered queries take 30 s at 1B.
 
@@ -86,7 +86,7 @@ Measured against 0.2.0-alpha.2 on the same machine and data (100M: DataComp, tex
 |---|---|---|
 | Recall@24 unfiltered, 100M text queries | 0.724 | 0.733 (0.886 with `probeDistanceRatio` 0.1) |
 | QPS at 16 clients, 100M text queries | 52.3 | 70.9 (`probeDistanceRatio` 0.1) |
-| Compaction time, 100M | 75.9 min | 29.1–29.7 min |
+| Compaction time, 100M | 75.9 min | 29–34 min |
 | Disk per vector, 100M | 924 B | 925 B |
 | 1B compaction (alpha.1 baseline) | 876.9 min | 340.4 min |
 | 1B recall@24 / p50, tenant only, text queries (alpha.1 baseline; now from the option sweep) | 0.666 / 287 ms | 0.802 / 430 ms |
