@@ -47,7 +47,7 @@
           <a class="btn btn--primary" href="https://github.com/JohnsonCSKoo/madelene">View on GitHub</a>
           <a class="btn btn--quiet" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md">Read the guide</a>
         </div>
-        <p class="status">Prototype, version 0.2. Apache-2.0.</p>
+        <p class="status">Beta, version 0.3. Apache-2.0.</p>
       </div>
 
       <div class="planner well ticks" role="group" aria-labelledby="planner-title">
@@ -66,17 +66,33 @@
           <input type="radio" name="q" id="q7"><label for="q7">+ mid source, 5% of time</label>
         </fieldset>
         <div class="days" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-        <ul class="key" aria-hidden="true">
-          <li><i class="key-on"></i>Segment searched</li>
-          <li><i class="key-off"></i>Skipped by time</li>
-          <li><i class="key-fill"></i>Rows matching</li>
-        </ul>
-        <dl class="readout" aria-live="polite">
-          <div><dt>Matching</dt><dd class="measure"><span data-q="1">100<small>%</small></span><span data-q="2">2.9<small>%</small></span><span data-q="3">0.50<small>%</small></span><span data-q="4">0.010<small>%</small></span><span data-q="5">1.3<small>%</small></span><span data-q="6">20<small>%</small></span><span data-q="7">0.025<small>%</small></span></dd></div>
-          <div><dt>Rows scored</dt><dd class="measure"><span data-q="1">2.48<small>M</small></span><span data-q="2">2.99<small>M</small></span><span data-q="3">512<small>k</small></span><span data-q="4">10<small>k</small></span><span data-q="5">1.28<small>M</small></span><span data-q="6">629<small>k</small></span><span data-q="7">25<small>k</small></span></dd></div>
-          <div><dt>Recall@24</dt><dd class="measure"><span data-q="1">0.724</span><span data-q="2">0.934</span><span data-q="3">0.929</span><span data-q="4">0.923</span><span data-q="5">0.934</span><span data-q="6">0.814</span><span data-q="7">0.955</span></dd></div>
-          <div><dt>p50</dt><dd class="measure"><span data-q="1">27.0<small>ms</small></span><span data-q="2">47.6<small>ms</small></span><span data-q="3">22.1<small>ms</small></span><span data-q="4">16.7<small>ms</small></span><span data-q="5">30.8<small>ms</small></span><span data-q="6">15.0<small>ms</small></span><span data-q="7">5.0<small>ms</small></span></dd></div>
-        </dl>
+        <div class="readout" aria-live="polite" aria-atomic="true">
+          <ul class="key">
+            <li aria-hidden="true"><i class="key-on"></i>Segment searched</li>
+            <li aria-hidden="true"><i class="key-off"></i>Skipped by time</li>
+            <li><i class="key-fill"></i>Rows matching <span class="measure"><span data-q="1">100<small>%</small></span><span data-q="2">2.9<small>%</small></span><span data-q="3">0.50<small>%</small></span><span data-q="4">0.010<small>%</small></span><span data-q="5">1.3<small>%</small></span><span data-q="6">20<small>%</small></span><span data-q="7">0.025<small>%</small></span></span></li>
+          </ul>
+          <table class="results results--planner" role="table" aria-label="Results by query type">
+            <thead role="rowgroup">
+              <tr role="row"><th role="columnheader" scope="col" class="corner">Query</th><th role="columnheader" scope="col">Rows scored</th><th role="columnheader" scope="col">Recall@24</th><th role="columnheader" scope="col">p50</th></tr>
+            </thead>
+            <tbody role="rowgroup">
+              <tr role="row">
+                <th role="rowheader" scope="row">Text-to-image <span class="by">search by caption</span></th>
+                <td role="cell" class="measure"><span data-q="1">7.50<small>M</small></span><span data-q="2">2.99<small>M</small></span><span data-q="3">512<small>k</small></span><span data-q="4">10<small>k</small></span><span data-q="5">1.28<small>M</small></span><span data-q="6">2.67<small>M</small></span><span data-q="7">25<small>k</small></span></td>
+                <td role="cell" class="measure"><span data-q="1">0.887</span><span data-q="2">0.953</span><span data-q="3">0.947</span><span data-q="4">0.949</span><span data-q="5">0.957</span><span data-q="6">0.940</span><span data-q="7">0.979</span></td>
+                <td role="cell" class="measure"><span data-q="1">34.5<small>ms</small></span><span data-q="2">46.3<small>ms</small></span><span data-q="3">19.2<small>ms</small></span><span data-q="4">10.6<small>ms</small></span><span data-q="5">25.7<small>ms</small></span><span data-q="6">14.6<small>ms</small></span><span data-q="7">4.0<small>ms</small></span></td>
+              </tr>
+              <tr role="row">
+                <th role="rowheader" scope="row">Image-to-image <span class="by">search by image</span></th>
+                <td role="cell" class="measure"><span data-q="1">2.37<small>M</small></span><span data-q="2">2.99<small>M</small></span><span data-q="3">512<small>k</small></span><span data-q="4">10<small>k</small></span><span data-q="5">1.28<small>M</small></span><span data-q="6">579<small>k</small></span><span data-q="7">25<small>k</small></span></td>
+                <td role="cell" class="measure"><span data-q="1">0.896</span><span data-q="2">0.952</span><span data-q="3">0.969</span><span data-q="4">0.963</span><span data-q="5">0.962</span><span data-q="6">0.930</span><span data-q="7">0.993</span></td>
+                <td role="cell" class="measure"><span data-q="1">24.4<small>ms</small></span><span data-q="2">46.1<small>ms</small></span><span data-q="3">25.2<small>ms</small></span><span data-q="4">7.1<small>ms</small></span><span data-q="5">25.8<small>ms</small></span><span data-q="6">10.3<small>ms</small></span><span data-q="7">4.0<small>ms</small></span></td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="planner-note"><code>probeDistanceRatio</code> 0.1. At the default, 0, tenant-only text recall is 0.733 (26.0 ms).</p>
+        </div>
       </div>
     </div>
   </section>
@@ -85,20 +101,20 @@
     <div class="container">
       <div class="head-split reveal">
         <h2 id="query-title">How a query reads the disk</h2>
-        <p class="lead">One vector takes 924 bytes on disk. A query barely touches the biggest part.</p>
+        <p class="lead">One vector takes 925 bytes on disk. A query barely touches the biggest part.</p>
       </div>
       <div class="pinned reveal">
         <div class="pin-visual">
           <div class="bytes well ticks" data-step="0">
-            <svg class="byte-map" viewBox="0 0 396 336" role="img" aria-label="The 924 bytes of one vector on disk, one square per byte, grouped by part">
-              <defs><pattern id="cell" width="12" height="12" patternUnits="userSpaceOnUse"><rect class="cell" width="10" height="10"/></pattern><mask id="cells" style="mask-type: alpha"><rect width="396" height="336" fill="url(#cell)"/></mask></defs><g mask="url(#cells)"><g class="part p-time"><rect x="0" y="0" width="96" height="12"/></g><g class="part p-ids"><rect x="96" y="0" width="300" height="12"/><rect x="0" y="12" width="60" height="12"/></g><g class="part p-post"><rect x="60" y="12" width="96" height="12"/></g><g class="part p-code"><rect x="156" y="12" width="240" height="12"/><rect x="0" y="24" width="396" height="12"/><rect x="0" y="36" width="396" height="12"/><rect x="0" y="48" width="240" height="12"/></g><g class="part p-int8"><rect x="240" y="48" width="156" height="12"/><rect x="0" y="60" width="396" height="12"/><rect x="0" y="72" width="396" height="12"/><rect x="0" y="84" width="396" height="12"/><rect x="0" y="96" width="396" height="12"/><rect x="0" y="108" width="396" height="12"/><rect x="0" y="120" width="396" height="12"/><rect x="0" y="132" width="396" height="12"/><rect x="0" y="144" width="396" height="12"/><rect x="0" y="156" width="396" height="12"/><rect x="0" y="168" width="396" height="12"/><rect x="0" y="180" width="396" height="12"/><rect x="0" y="192" width="396" height="12"/><rect x="0" y="204" width="396" height="12"/><rect x="0" y="216" width="396" height="12"/><rect x="0" y="228" width="396" height="12"/><rect x="0" y="240" width="396" height="12"/><rect x="0" y="252" width="396" height="12"/><rect x="0" y="264" width="396" height="12"/><rect x="0" y="276" width="396" height="12"/><rect x="0" y="288" width="396" height="12"/><rect x="0" y="300" width="396" height="12"/><rect x="0" y="312" width="396" height="12"/><rect x="0" y="324" width="396" height="12"/></g></g>
+            <svg class="byte-map" viewBox="0 0 444 300" role="img" aria-label="The 925 bytes of one vector on disk, one square per byte, grouped by part">
+              <defs><pattern id="cell" width="12" height="12" patternUnits="userSpaceOnUse"><rect class="cell" width="10" height="10"/></pattern><mask id="cells" style="mask-type: alpha"><rect width="444" height="300" fill="url(#cell)"/></mask></defs><g mask="url(#cells)"><g class="part p-time"><rect x="0" y="0" width="96" height="12"/></g><g class="part p-ids"><rect x="96" y="0" width="348" height="12"/><rect x="0" y="12" width="12" height="12"/></g><g class="part p-post"><rect x="12" y="12" width="96" height="12"/></g><g class="part p-code"><rect x="108" y="12" width="336" height="12"/><rect x="0" y="24" width="444" height="12"/><rect x="0" y="36" width="444" height="12"/><rect x="0" y="48" width="48" height="12"/></g><g class="part p-int8"><rect x="48" y="48" width="396" height="12"/><rect x="0" y="60" width="444" height="12"/><rect x="0" y="72" width="444" height="12"/><rect x="0" y="84" width="444" height="12"/><rect x="0" y="96" width="444" height="12"/><rect x="0" y="108" width="444" height="12"/><rect x="0" y="120" width="444" height="12"/><rect x="0" y="132" width="444" height="12"/><rect x="0" y="144" width="444" height="12"/><rect x="0" y="156" width="444" height="12"/><rect x="0" y="168" width="444" height="12"/><rect x="0" y="180" width="444" height="12"/><rect x="0" y="192" width="444" height="12"/><rect x="0" y="204" width="444" height="12"/><rect x="0" y="216" width="444" height="12"/><rect x="0" y="228" width="444" height="12"/><rect x="0" y="240" width="444" height="12"/><rect x="0" y="252" width="444" height="12"/><rect x="0" y="264" width="444" height="12"/><rect x="0" y="276" width="444" height="12"/><rect x="0" y="288" width="444" height="12"/></g></g>
             </svg>
             <ul class="byte-key">
               <li class="k-time"><span>Time column</span><span class="measure">8<small>B</small></span></li>
               <li class="k-ids"><span>Id, id hash, bloom</span><span class="measure">30<small>B</small></span></li>
               <li class="k-post"><span>Posting lists</span><span class="measure">8<small>B</small></span></li>
               <li class="k-code"><span>1-bit code, IVF</span><span class="measure">106<small>B</small></span></li>
-              <li class="k-int8"><span>int8 vector</span><span class="measure">772<small>B</small></span></li>
+              <li class="k-int8"><span>int8 vector</span><span class="measure">773<small>B</small></span></li>
             </ul>
           </div>
         </div>
@@ -127,14 +143,41 @@
   <section class="section band" id="numbers" aria-labelledby="numbers-title">
     <div class="container">
       <div class="head-split reveal">
-        <h2 id="numbers-title">The 100M benchmark</h2>
-        <p class="lead">CLIP text queries over DataComp image vectors, on one 24-core desktop with 64 GB of RAM.</p>
+        <h2 id="numbers-title">1 billion vectors on one desktop</h2>
+        <p class="lead">DataComp CLIP image vectors, on 24 cores, 64 GB of RAM and one NVMe drive.</p>
       </div>
-      <dl class="figures reveal">
-        <div><dt>Disk per vector</dt><dd class="measure">924<small>B</small></dd></div>
-        <div><dt>Managed heap</dt><dd class="measure">0.69<small>GB</small></dd></div>
-        <div><dt>Compacting 506 segments into 100</dt><dd class="measure">76<small>min</small></dd></div>
-        <div><dt>Queries per second, 16 clients</dt><dd class="measure">52.3</dd></div>
+      <div class="run reveal">
+        <dl class="figures figures--run">
+          <div><dt>On disk, 14× the RAM</dt><dd class="measure">932<small>GB</small></dd></div>
+          <div><dt>Disk per vector</dt><dd class="measure">921<small>B</small></dd></div>
+          <div><dt>Compacting 4,144 segments into 100</dt><dd class="measure">5.7<small>h</small></dd></div>
+        </dl>
+        <table class="results results--run" role="table" aria-label="Recall and median latency at 1 billion vectors, by filter and query type">
+          <thead role="rowgroup">
+            <tr role="row"><th role="columnheader" scope="col" rowspan="2" class="corner">Filter</th><th role="columnheader" scope="colgroup" colspan="2" class="group group-start">Text-to-image <span class="by">search by caption</span></th><th role="columnheader" scope="colgroup" colspan="2" class="group group-start">Image-to-image <span class="by">search by image</span></th></tr>
+            <tr role="row"><th role="columnheader" scope="col" class="group-start">Recall@24</th><th role="columnheader" scope="col">p50</th><th role="columnheader" scope="col" class="group-start">Recall@24</th><th role="columnheader" scope="col">p50</th></tr>
+          </thead>
+          <tbody role="rowgroup">
+            <tr role="row"><th role="rowheader" scope="row">Tenant only</th><td role="cell" class="measure group-start">0.802</td><td role="cell" class="measure"><span class="ms">430</span><small>ms</small></td><td role="cell" class="measure group-start">0.861</td><td role="cell" class="measure"><span class="ms">446</span><small>ms</small></td></tr>
+            <tr role="row"><th role="rowheader" scope="row">+ busiest source</th><td role="cell" class="measure group-start">0.824</td><td role="cell" class="measure"><span class="ms">96</span><small>ms</small></td><td role="cell" class="measure group-start">0.950</td><td role="cell" class="measure"><span class="ms">252</span><small>ms</small></td></tr>
+            <tr role="row"><th role="rowheader" scope="row">+ mid source</th><td role="cell" class="measure group-start">0.966</td><td role="cell" class="measure"><span class="ms">106</span><small>ms</small></td><td role="cell" class="measure group-start">0.968</td><td role="cell" class="measure"><span class="ms">106</span><small>ms</small></td></tr>
+            <tr role="row"><th role="rowheader" scope="row">+ 2 tags</th><td role="cell" class="measure group-start">0.958</td><td role="cell" class="measure"><span class="ms">36</span><small>ms</small></td><td role="cell" class="measure group-start">0.966</td><td role="cell" class="measure"><span class="ms">37</span><small>ms</small></td></tr>
+            <tr role="row"><th role="rowheader" scope="row">+ tag OR, NOT</th><td role="cell" class="measure group-start">0.786</td><td role="cell" class="measure"><span class="ms">82</span><small>ms</small></td><td role="cell" class="measure group-start">0.943</td><td role="cell" class="measure"><span class="ms">111</span><small>ms</small></td></tr>
+            <tr role="row"><th role="rowheader" scope="row">+ last 20% of time</th><td role="cell" class="measure group-start">0.877</td><td role="cell" class="measure"><span class="ms">51</span><small>ms</small></td><td role="cell" class="measure group-start">0.902</td><td role="cell" class="measure"><span class="ms">44</span><small>ms</small></td></tr>
+            <tr role="row"><th role="rowheader" scope="row">+ mid source, 5% of time</th><td role="cell" class="measure group-start">0.962</td><td role="cell" class="measure"><span class="ms">34</span><small>ms</small></td><td role="cell" class="measure group-start">0.980</td><td role="cell" class="measure"><span class="ms">35</span><small>ms</small></td></tr>
+          </tbody>
+        </table>
+        <p class="run-note">Default settings, warm cache. Tenant-only p99 is over 5 s for both. <a href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/benchmarks/real-data.md#10b">Full report</a></p>
+      </div>
+      <div class="run-head reveal">
+        <h3>100 million vectors</h3>
+        <p>16 clients, all seven filters mixed, <code>probeDistanceRatio</code> 0.1.</p>
+      </div>
+      <dl class="figures figures--100m reveal">
+        <div><dt>Text-to-image queries per second</dt><dd class="measure">70.9</dd></div>
+        <div><dt>Image-to-image queries per second</dt><dd class="measure">80.6</dd></div>
+        <div><dt>Compacting 506 segments into 100</dt><dd class="measure">29<small class="to"> to </small>34<small>min</small></dd></div>
+        <div><dt>Managed heap</dt><dd class="measure">0.73<small>GB</small></dd></div>
       </dl>
     </div>
   </section>
@@ -198,7 +241,7 @@
     <div class="container close-grid reveal">
       <div>
         <h2 id="close-title">Measure it with your own vectors</h2>
-        <p class="lead">Recall depends on your data. Text against image vectors is the hard case.</p>
+        <p class="lead">Recall depends on your data. Text-to-image is the harder case.</p>
         <div class="actions">
           <a class="btn btn--primary" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md">Read the guide</a>
           <a class="btn btn--quiet" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md#14-known-gaps">Known gaps</a>
