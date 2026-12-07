@@ -45,6 +45,15 @@ public sealed record MadeleneIndexOptions
     /// <summary>Cap on adaptive probing, in the same units as <see cref="ProbeFraction"/>.</summary>
     public double MaxProbeFraction { get; init; } = 0.5;
 
+    /// <summary>
+    /// Filtered IVF probing: when the filter matches a fraction s of the IVF segments' rows, the list floor
+    /// (<see cref="ProbeFraction"/>, raised by <see cref="ProbeDistanceRatio"/>) is multiplied by min(1 / s, this).
+    /// A filtered probe scores only the matching rows of a list, so up to 1 / s the query scores no more rows than
+    /// an unfiltered one at the floor, while it reaches deeper lists, where matches of an attribute that clusters
+    /// away from the query sit. 1 or less turns it off; unfiltered queries are not affected.
+    /// </summary>
+    public double FilteredProbeBoost { get; init; } = 4.0;
+
     /// <summary>Lists are probed (best-first across all searched segments) until they hold this × the rescore pool matching rows.</summary>
     public double ProbeCandidateFactor { get; init; } = 8.0;
 
@@ -180,7 +189,7 @@ public sealed record VectorIndexDefinition
             throw new ArgumentOutOfRangeException(nameof(Dimensions), Dimensions, "numDimensions must be between 8 and 8192.");
         if (Options.SealRows < 1 || Options.IvfMinRows < 2 || Options.MergeFactor < 2 || Options.MaxPendingSeals < 1 || Options.SealThreads < 1
             || Options.CompactionThreads < 0 || Options.FlatScanFraction is < 0 or > 1
-            || Options.ProbeDistanceRatio < 0 || Options.MaxProbeFraction < 0 || Options.RescorePrefetchMinCandidates < 0 || Options.ScanQueryBits is not (0 or (>= 4 and <= 8)) || Options.CodeBits is not (1 or 2))
+            || Options.ProbeDistanceRatio < 0 || Options.MaxProbeFraction < 0 || Options.FilteredProbeBoost < 0 || Options.RescorePrefetchMinCandidates < 0 || Options.ScanQueryBits is not (0 or (>= 4 and <= 8)) || Options.CodeBits is not (1 or 2))
             throw new ArgumentException("Invalid index options.");
     }
 
@@ -235,6 +244,7 @@ public sealed record VectorIndexDefinition
                 ProbeCandidateFactor = m["probeCandidateFactor"]?.GetValue<double>() ?? options.ProbeCandidateFactor,
                 ProbeDistanceRatio = m["probeDistanceRatio"]?.GetValue<double>() ?? options.ProbeDistanceRatio,
                 MaxProbeFraction = m["maxProbeFraction"]?.GetValue<double>() ?? options.MaxProbeFraction,
+                FilteredProbeBoost = m["filteredProbeBoost"]?.GetValue<double>() ?? options.FilteredProbeBoost,
                 ExactScanThreshold = m["exactScanThreshold"]?.GetValue<int>() ?? options.ExactScanThreshold,
                 FlatScanFraction = m["flatScanFraction"]?.GetValue<double>() ?? options.FlatScanFraction,
                 CompactionThreads = m["compactionThreads"]?.GetValue<int>() ?? options.CompactionThreads,
@@ -299,6 +309,7 @@ public sealed record VectorIndexDefinition
                 ["probeCandidateFactor"] = Options.ProbeCandidateFactor,
                 ["probeDistanceRatio"] = Options.ProbeDistanceRatio,
                 ["maxProbeFraction"] = Options.MaxProbeFraction,
+                ["filteredProbeBoost"] = Options.FilteredProbeBoost,
                 ["exactScanThreshold"] = Options.ExactScanThreshold,
                 ["flatScanFraction"] = Options.FlatScanFraction,
                 ["compactionThreads"] = Options.CompactionThreads,

@@ -179,6 +179,72 @@ public sealed class PlannerTests
         Assert.True(on.Near < off.Near * 1.5, $"near queries: {off.Near:N0} rows scored off, {on.Near:N0} on");
     }
 
+    [Fact]
+    public void FilteredFloorScalesWithSelectivityUpToTheBoost()
+    {
+        Assert.Equal(100, VectorIndex.FilteredFloor(100, 1_000, 1_000, 4)); // unfiltered
+        Assert.Equal(100, VectorIndex.FilteredFloor(100, 50, 1_000, 1)); // off
+        Assert.Equal(200, VectorIndex.FilteredFloor(100, 500, 1_000, 4)); // 50 %: × 2
+        Assert.Equal(400, VectorIndex.FilteredFloor(100, 10, 1_000, 4)); // 1 %: capped at × 4
+        Assert.Equal(100, VectorIndex.FilteredFloor(100, 0, 1_000, 4));
+    }
+
+    [Fact]
+    public void FilteredProbingFindsMatchesThatClusterAwayFromTheQuery()
+    {
+        // The filtered attribute follows the vector's cluster (like a vehicle make in CLIP space), so its rows sit
+        // in a few lists that a query from elsewhere ranks low. A random-direction query (like a text query) with
+        // the floor deciding the probe depth, as at scale.
+        const int k = 10, days = 4, perDay = 10_000;
+        var rng = new Random(31);
+        var centres = TestData.Centres(50, Dims, 32);
+        var docs = new List<IndexDocument>(days * perDay);
+        for (var i = 0; i < days * perDay; i++)
+        {
+            var c = rng.Next(centres.Length);
+            var fields = new Dictionary<string, IReadOnlyList<FieldValue>> { ["src"] = [FieldValue.String("src" + c % 20)] };
+            var time = FieldValue.ToUnixMs(TestData.Epoch.AddMinutes(rng.NextDouble() * days * 24 * 60));
+            docs.Add(new IndexDocument($"doc{i}", TestData.Near(centres[c], rng, 0.6f), fields, time));
+        }
+
+        const string filter = """{ "src": "src3" }"""; // ~6 % of rows, in 3 of 50 clusters
+        var node = JsonFilterParser.Parse(filter);
+        var queries = Enumerable.Range(0, 30).Select(_ => TestData.Normalize(TestData.Gaussian(rng, Dims))).ToList();
+        var truths = queries.Select(q => docs.Where(d => DocumentFilterEvaluator.Matches(node, d.Fields, "ts", d.TimeUnixMs))
+            .OrderByDescending(d => TestData.Dot(q, d.Vector)).Take(k).Select(d => d.Id).ToHashSet()).ToList();
+
+        (double Recall, long Filtered, long Unfiltered) Run(double boost)
+        {
+            using var tmp = new TempDirectory();
+            using var index = VectorIndex.Create(tmp.Path, TestData.Definition("f", Dims, new MadeleneIndexOptions
+            {
+                SealRows = 10_000, IvfMinRows = 5_000, ExactScanThreshold = 100, Bucket = TimeSpan.FromDays(1),
+                MinRescorePool = 10, ProbeCandidateFactor = 1, FilteredProbeBoost = boost,
+            }));
+            index.UpsertMany(docs);
+            index.Flush();
+            index.Compact(force: true);
+            double recall = 0;
+            long filtered = 0, unfiltered = 0;
+            for (var q = 0; q < queries.Count; q++)
+            {
+                var result = index.Search(Request(queries[q], k, candidates: 100, filter: filter));
+                Assert.True(result.Stats.SegmentsIvf > 0);
+                recall += (double)result.Hits.Count(h => truths[q].Contains(h.Id)) / k;
+                filtered += result.Stats.RowsScored;
+                unfiltered += index.Search(Request(queries[q], k, candidates: 100)).Stats.RowsScored;
+            }
+
+            return (recall / queries.Count, filtered, unfiltered);
+        }
+
+        var off = Run(1);
+        var on = Run(4);
+        Assert.True(on.Recall >= off.Recall + 0.1, $"recall {off.Recall:F3} off, {on.Recall:F3} on");
+        Assert.True(on.Filtered <= on.Unfiltered, $"filtered {on.Filtered:N0} rows scored, unfiltered {on.Unfiltered:N0}");
+        Assert.Equal(off.Unfiltered, on.Unfiltered);
+    }
+
     private static VectorSearchRequest Request(float[] query, int limit, bool exact = false, string? filter = null, int? candidates = null) => new()
     {
         Index = "x",

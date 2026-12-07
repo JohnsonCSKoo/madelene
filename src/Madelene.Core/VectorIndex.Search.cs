@@ -309,7 +309,7 @@ public sealed partial class VectorIndex
 
         var work = new List<WorkItem>();
         int flat = 0, ivf = 0;
-        long ivfLists = 0;
+        long ivfLists = 0, ivfMatched = 0, ivfRows = 0;
         for (var i = 0; i < n; i++)
         {
             if (isFlat[i])
@@ -324,6 +324,8 @@ public sealed partial class VectorIndex
             {
                 ivf++;
                 ivfLists += candidates[i].Segment.Clusters;
+                ivfMatched += candidates[i].Matched;
+                ivfRows += candidates[i].Segment.LiveRows;
             }
         }
 
@@ -336,6 +338,7 @@ public sealed partial class VectorIndex
             floor = System.Math.Max(floor, System.Math.Min(
                 NearlyNearestLists(query, dots, isFlat, options.ProbeDistanceRatio),
                 (long)System.Math.Ceiling(options.MaxProbeFraction * listsPerFraction)));
+        floor = FilteredFloor(floor, ivfMatched, ivfRows, options.FilteredProbeBoost);
         var target = poolSize * options.ProbeCandidateFactor;
         var heap = new PriorityQueue<(int Segment, int Rank), float>(ivf);
         for (var i = 0; i < n; i++)
@@ -360,6 +363,18 @@ public sealed partial class VectorIndex
         }
 
         return (work, flat, ivf);
+    }
+
+    /// <summary>
+    /// The list floor for a filter that matches <paramref name="matched"/> of <paramref name="rows"/> rows in the
+    /// IVF segments: × min(rows / matched, boost), so the matching rows scored stay at most the unfiltered floor's.
+    /// </summary>
+    internal static long FilteredFloor(long floor, long matched, long rows, double boost)
+    {
+        if (boost <= 1 || matched <= 0 || matched >= rows)
+            return floor;
+        var multiplier = System.Math.Min((double)rows / matched, boost);
+        return (long)System.Math.Ceiling(floor * multiplier);
     }
 
     /// <summary>
