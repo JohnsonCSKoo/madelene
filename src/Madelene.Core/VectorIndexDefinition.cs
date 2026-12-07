@@ -35,11 +35,12 @@ public sealed record MadeleneIndexOptions
     /// Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's
     /// nearest centroid (SPANN's query-aware pruning), up to <see cref="MaxProbeFraction"/>. A query that sits
     /// close to one centroid probes few lists; one that is about equally far from many (a CLIP text query against
-    /// image vectors) probes more. 0 turns it off; <see cref="ProbeFraction"/> stays the minimum. At 0.1 (the
-    /// default), on 100M DataComp CLIP vectors, unfiltered text→image recall@24 rose from 0.733 to 0.886 for 11 ms
-    /// more p50 and 10–14 % less throughput; image→image queries probed almost no extra lists (0.896, same cost).
+    /// image vectors) probes more. 0 (the default) turns it off; <see cref="ProbeFraction"/> stays the minimum.
+    /// Raise it for cross-modal recall: at 0.1, on 100M DataComp CLIP vectors, unfiltered text→image recall@24 rose
+    /// from 0.733 to 0.886 for 11 ms more p50 and 10–14 % less throughput; at 1B rows (index larger than RAM) from
+    /// 0.802 to 0.883 for a p50 of 1.19 s instead of 0.43 s. Image→image queries probe almost no extra lists.
     /// </summary>
-    public double ProbeDistanceRatio { get; init; } = 0.1;
+    public double ProbeDistanceRatio { get; init; }
 
     /// <summary>Cap on adaptive probing, in the same units as <see cref="ProbeFraction"/>.</summary>
     public double MaxProbeFraction { get; init; } = 0.5;

@@ -129,7 +129,7 @@ All are optional. The defaults target 768-d CLIP-like embeddings on NVMe.
 | `ivfMinRows` | 1,000,000 | Segments at least this large get an IVF layer; smaller ones are scanned flat. |
 | `ivfListsPerSqrtRow` | 2 | IVF lists per segment = this × √rows (2,000 lists for 1M rows). |
 | `probeFraction` | 0.1 | Floor on the IVF lists probed per query: this × mean lists per segment × √(IVF segments searched). See [Recall vs latency](#recall-vs-latency-and-throughput). |
-| `probeDistanceRatio` | 0.1 | Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's nearest centroid, up to `maxProbeFraction`. Queries close to one centroid (same modality) probe few extra lists; queries about equally far from many (text against image vectors) probe more. 0 turns it off. |
+| `probeDistanceRatio` | 0 (off) | Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's nearest centroid, up to `maxProbeFraction`. Queries close to one centroid (same modality) probe few extra lists; queries about equally far from many (text against image vectors) probe more. Set 0.1 to raise cross-modal recall (0.733 → 0.886 at 100M, 0.802 → 0.883 at 1B) at a latency cost; see [Recall vs latency](#recall-vs-latency-and-throughput). |
 | `maxProbeFraction` | 0.5 | Cap on adaptive probing, in `probeFraction` units. |
 | `probeCandidateFactor` | 8 | Lists are probed, best first across all searched segments, until they hold this × the rescore pool matching rows. |
 | `exactScanThreshold` | 100,000 | A segment with at most this many rows matching the filter is scanned whole instead of probed. |
@@ -324,24 +324,36 @@ more rows scored and more time per query.
 
 | Setting | Text→image recall | Rows scored | p50 | QPS at 4 / 16 clients | Image→image recall |
 |---|---|---|---|---|---|
-| `probeDistanceRatio` 0, `probeFraction` 0.1 | 0.733 | 2.5M | 26 ms | 65 / 66 | 0.895 |
+| **`probeDistanceRatio` 0 (default), `probeFraction` 0.1** | **0.733** | 2.5M | 26 ms | 65 / 66 | **0.895** |
 | `probeDistanceRatio` 0, `probeFraction` 0.2 | 0.826 ¹ | 3.8M | 32 ms | | |
 | `probeDistanceRatio` 0, `probeFraction` 0.3 | 0.862 ¹ | 5.1M | 34 ms | | |
-| **`probeDistanceRatio` 0.1 (default)** | **0.886** | 7.5M | 37 ms | 56 / 59 | **0.896** |
+| `probeDistanceRatio` 0.1 | 0.886 | 7.5M | 37 ms | 56 / 59 | 0.896 |
 | `probeDistanceRatio` 0.2 | 0.898 ¹ | 7.6M | 39 ms | | |
 
-¹ On a 300-query subset, where the default scores 0.896.
+¹ On a 300-query subset, where `probeDistanceRatio` 0.1 scores 0.896.
+
+At 1B rows (1.01B vectors, 932 GB on a 64 GB machine, so most reads come from disk) the same trade costs more
+time. Text queries, `probeDistanceRatio` 0 (default) vs 0.1:
+
+| Filter | Recall at 0 | p50 at 0 | Recall at 0.1 | p50 at 0.1 |
+|---|---|---|---|---|
+| tenant only | 0.802 | 430 ms | 0.883 | 1,190 ms |
+| + busiest source (2.95 %) | 0.824 | 96 ms | 0.933 | 630 ms |
+| + tag OR + NOT (1.26 %) | 0.786 | 82 ms | 0.897 | 505 ms |
+
+Image→image queries at 1B scored the same either way (tenant only 0.861, p50 446 vs 471 ms).
 
 * Same-modality queries (image→image, text→text) sit close to one centroid. Adaptive probing adds almost no
-  lists for them (2.37M → 2.39M rows scored), so they get the default at no cost. Probing more buys them little:
+  lists for them (2.37M → 2.39M rows scored), so raising it costs them nothing. Probing more buys them little:
   0.88–0.90 at every setting above.
 * Cross-modal queries (text→image) are about equally far from many centroids, which were trained on the
   stored vectors. That is where the extra lists go and where the extra recall comes from.
-* To favour latency and throughput, set `probeDistanceRatio` to 0: text recall 0.733 here, 10–14 % more
-  throughput. To favour recall, raise `probeDistanceRatio` to 0.2, or raise `probeFraction`, which raises the
-  floor for every query.
-* Selective filters are not affected: segments where the filter matches few rows are scanned whole
-  (`exactScanThreshold`, `flatScanFraction`), and score 0.95–0.98 at every setting.
+* The default favours latency and throughput. To favour recall for cross-modal queries, set
+  `probeDistanceRatio` to 0.1 (0.2 adds little more), or raise `probeFraction`, which raises the floor for every
+  query.
+* Selective filters are not affected while each segment has at most `exactScanThreshold` matching rows: those
+  segments are scanned whole and score 0.95–0.98 at every setting. On larger segments (10M rows at 1B) filters
+  matching more than that go through IVF and gain from `probeDistanceRatio` like unfiltered queries (table above).
 * `numCandidates` per query is the other lever: higher is more recall for more time, as in MongoDB. Below
   `minRescorePool` (1,000) it has no effect.
 
