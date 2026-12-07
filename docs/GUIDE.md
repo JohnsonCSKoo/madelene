@@ -3,7 +3,7 @@
 How to build, embed, configure, operate and tune Madelene. For how it works inside, read
 [ARCHITECTURE.md](ARCHITECTURE.md). For what changed between versions, read [CHANGELOG.md](../CHANGELOG.md).
 
-Madelene is a prototype. Measure it with your own vectors and queries before you rely on it.
+Madelene is in beta (0.3). Measure it with your own vectors and queries before you rely on it.
 
 ## Contents
 
@@ -134,6 +134,8 @@ All are optional. The defaults target 768-d CLIP-like embeddings on NVMe.
 | `probeCandidateFactor` | 8 | Lists are probed, best first across all searched segments, until they hold this × the rescore pool matching rows. |
 | `exactScanThreshold` | 100,000 | A segment with at most this many rows matching the filter is scanned whole instead of probed. |
 | `flatScanFraction` | 0 (off) | A segment where the filter matches at most this fraction of the rows is also scanned whole. Use it only when the index fits in RAM. It raises recall for selective filters on segments over 2M rows, but at 1B rows on 64 GB, 0.05 made a 2.95 % filter take 29.9 s per query instead of 0.6 s (recall 0.974 vs 0.933). |
+| `scanQueryBits` | 6 | How the query is held while codes are scored. 4–8: quantized to that many bits and scored with AND + popcount. 0: a float lookup table. 6 matches the float table's recall at 100M (text 0.887 vs 0.886, image 0.896) with about 16 % more throughput at 16 clients; 4 is a little faster and costs ~0.002 text recall. |
+| `codeBits` | 1 | Bits per dimension of the stored scan codes. 2 adds 96 B per vector at 768-d and makes the text scan ~1.8× slower, for +0.005–0.016 text recall at 20M; image recall doesn't change. Applies to segments built after it is set. |
 | `minRescorePool` | 1,000 | Floor on the 1-bit candidate pool that is rescored with int8 vectors, so `numCandidates` below 1,000 has no effect. Following `numCandidates` below it cost up to 4 recall points on real data and saved under 1 ms. |
 | `rescorePoolFraction` | 0.001 | The pool is also raised to this fraction of the matching rows. |
 | `rescorePoolPerLimit` | 64 | The pool is capped at 10,000 or this × `limit`, whichever is larger. |
@@ -306,6 +308,19 @@ the drop finishes it at the next start. Unreferenced segments and tombstone file
 
 Back up MongoDB, not Madelene.
 
+### Upgrade from 0.2
+
+0.3 changes the segment format and can't open indexes built with 0.2. They show up in `engine.FailedIndexes` with
+"Rebuild the index", and `CreateIndex` and the `MongoIndexSync` constructor throw until you drop them. Drop them
+once at startup, before you create the sync, and the sync rebuilds them from MongoDB:
+
+```csharp
+foreach (var name in engine.FailedIndexes.Keys)
+    engine.DropIndex(name);
+```
+
+This drops every index that failed to open, whatever the reason. Log `FailedIndexes` first if you want to look at them.
+
 ## 9. Tune it
 
 Start from the defaults and measure recall on your own vectors (see [Benchmark it](#10-benchmark-it)). Each
@@ -381,7 +396,8 @@ to the sealing rate instead of filling memory. Each pending buffer holds 0.75 GB
 Those ingests wrote 127–139k rows/s from one thread (insert-only), faster than sealing keeps up with in bursts.
 Even then the 99th percentile insert took 7 µs: a handful of the 101M inserts waited, often for a seal slot plus
 a 0.2–0.35 s GC pause. A change-stream sync next to MongoDB writes far below that rate and does not wait. Under
-sustained bulk loads, stalls are expected rather than an error, and no setting guarantees an upper bound. Raising
+sustained bulk loads, stalls are expected rather than an error, and no setting guarantees an upper bound: in the 1B
+ingest, 34 inserts took 1 s or more and the slowest 13.8 s. Raising
 `maxPendingSeals` shortens them a little, at 0.75 GB per extra pending buffer.
 
 ### GC pause vs memory held
@@ -420,7 +436,7 @@ difference is memory Server GC keeps committed. To bound it, use smaller `bucket
 
 Options are read from `index.json` when an index opens. To change them on an existing index, drop and rebuild
 it, or (for the query-time options: `probe*`, `maxProbeFraction`, `exactScanThreshold`, `flatScanFraction`,
-`*RescorePool*`) edit `index.json` while the index is closed. An index keeps the values it was created with, so
+`scanQueryBits`, `*RescorePool*`) edit `index.json` while the index is closed. An index keeps the values it was created with, so
 an index created before a default changed keeps the old value.
 
 ## 10. Benchmark it
@@ -456,7 +472,9 @@ costs are, not what recall you will get on real embeddings (it overstates text-t
 ## 11. Limits
 
 * One process, one machine, no replication. Recovery is a rebuild from MongoDB.
-* With 10M-row buckets the writer can still wait up to ~2 s when `maxPendingSeals` buffers are pending (1–5 inserts of 1 s or more per 100M at the defaults; see Insert stalls vs buffer memory).
+* A writer that outruns sealing waits when `maxPendingSeals` buffers are pending: 1–5 inserts of 1 s or more per 100M rows
+  (2.2 s at worst), and 34 in the 1B ingest (13.8 s at worst). See
+  [Insert stalls vs buffer memory](#insert-stalls-vs-buffer-memory).
 * Filter values are doubles: int64 values above 2^53 and Decimal128 lose exactness. Positional paths (`a.0.b`)
   are not supported. The time field must be a BSON date.
 * `exact: true` is exact over int8 vectors, not float32.

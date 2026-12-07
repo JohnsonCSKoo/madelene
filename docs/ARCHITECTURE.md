@@ -1,6 +1,6 @@
 # Madelene architecture
 
-Status: prototype (0.2). This document describes what is implemented, why, and what isn't done yet. For how to
+Status: beta (0.3). This document describes what is implemented, why, and what isn't done yet. For how to
 use it, read [GUIDE.md](GUIDE.md). For what changed between versions, read [CHANGELOG.md](../CHANGELOG.md).
 
 ## Contents
@@ -314,7 +314,7 @@ minutes. Hosts that need a low tail latency can choose it, or turn the collectio
 Everything in this section is the synthetic benchmark, measured on 0.2.0-alpha.1 (`probeFraction` 0.03, seals on the writer's
 thread). Real-data results, up to 1B vectors and with the current defaults, are in
 [benchmarks/real-data.md](benchmarks/real-data.md). They differ most for broad filters: text queries against
-image vectors reach 0.72–0.81 recall@24 on IVF segments at 100M, where the synthetic data gives 0.95–0.98.
+image vectors reach 0.73–0.82 recall@24 on IVF segments at 100M (image queries 0.90–0.93), where the synthetic data gives 0.95–0.98.
 
 All numbers below are on synthetic CLIP-like data: 1,000 clusters around a shared direction, with "text" queries
 shifted by a modality gap so the best matches have low cosine and thin margins. One tenant, 200 sources (Zipf),
@@ -381,7 +381,7 @@ B/vector.
 ### What this means at 1B
 
 Projected from the synthetic 100M measurements (with `probeFraction` 0.03). The real 1B run is in
-[benchmarks/real-data.md](benchmarks/real-data.md#10b-baseline-only): 287 ms unfiltered p50, disk-bound with the
+[benchmarks/real-data.md](benchmarks/real-data.md#10b): 430 ms unfiltered p50, disk-bound with the
 index at 14× the RAM.
 
 * The scan no longer grows linearly with segments. Lists are taken until 8 × the pool of matching rows is
@@ -437,15 +437,23 @@ operator), BM25 full-text search and hybrid rank fusion; its measurements are in
   spreads the checks across cores, and inserts known to be new (`Insert`) skip them. Possible next steps: a per-bucket id range filter, or coupling
   checkpoints to seals so change-stream inserts can always use `Insert`.
 * IVF centroids are trained on the stored vectors. Queries from another modality (CLIP text against image
-  vectors) find fewer of their neighbours in the nearest lists: 0.72 unfiltered recall@24 at 100M with the
-  default `probeFraction` 0.1, 0.85 with 0.3. Training on a mix of stored and query vectors, or adapting the
-  probe count per query, are the next steps.
-* With 10M-row buckets the writer can still wait up to ~2 s when `maxPendingSeals` buffers are pending (1–5 inserts of 1 s or more per 100M at the defaults; see Insert stalls vs buffer memory), and the GC kept up to
-  10 GB more memory committed during a merge in two of three runs with parallel seals (cause not established).
+  vectors) find fewer of their neighbours in the nearest lists: 0.733 unfiltered recall@24 at 100M, against 0.895 for
+  image queries. `probeDistanceRatio` 0.1 raises it to 0.886 but is off by default, because at 1B it takes the p50
+  from 0.43 s to about 1.2 s. Training on a mix of stored and query vectors is a possible next step.
+* On segments over 2M rows, a filter that matches more than `exactScanThreshold` rows goes through IVF and loses
+  recall the same way (0.824 for a 2.95 % filter at 1B with text queries). `flatScanFraction` fixes it only when the
+  codes fit in RAM.
+* A writer that outruns sealing waits when `maxPendingSeals` buffers are pending: 2.2 s at worst at 100M, 13.8 s in
+  the 1B ingest (see [Insert stalls vs buffer memory](GUIDE.md#insert-stalls-vs-buffer-memory)). There is no upper bound.
+* At 1B on 64 GB of RAM, unfiltered queries have a p99 of 5 s or more, and throughput at the default
+  `probeDistanceRatio` has not been measured.
 * Compaction rewrites a whole bucket when updates touch it. With updates spread over every day (vectors or
   tags changed in place), every bucket is rewritten daily. Local list splits (as in SPFresh) would cut that.
-* Merges re-encode from int8 vectors (no float32 copy is kept); quality loss is small but compounds if a row is
-  merged many times. An optional float16 column would remove it.
+* Merges copy the int8 vectors unchanged, but the 1-bit codes and the IVF clustering are rebuilt from decoded int8
+  vectors, because no float32 copy is kept.
+* The int8 codebook is trained once, from the first seal with at least 4,096 rows, and never retrained. If the data
+  later drifts away from it, rows fall back to plain int8 and lose the gain; rebuilding the index retrains it.
+* There is no upgrade path between segment formats. A format change means rebuilding from MongoDB.
 * Planning scores every centroid of every searched segment. At 100 segments that is 9 ms; at thousands of
   segments it would dominate all-time queries (see [What this means at 1B](#what-this-means-at-1b)). A two-level
   centroid index, or float16/int8 centroids (2–4× less memory bandwidth), is the next step.
@@ -462,5 +470,4 @@ operator), BM25 full-text search and hybrid rank fusion; its measurements are in
   lower and upper bound per element (each bound is evaluated per MongoDB semantics).
 * Euclidean similarity is not supported (cosine and dotProduct are).
 * Single process; no replication. The index is derived, so recovery is a rebuild from MongoDB.
-* The real-data benchmarks ran on one machine. The 1B run predates the fixes for compaction stalls and
-  selective filters on large segments, and has not been repeated.
+* The real-data benchmarks ran on one machine.

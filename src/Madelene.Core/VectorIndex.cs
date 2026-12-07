@@ -410,12 +410,6 @@ public sealed partial class VectorIndex : IDisposable
     }
 
     /// <summary>
-    /// Deletes what the manifest does not reference: segment directories of unpublished seals and merges, and
-    /// tombstone generations other than the live one. Best effort: nothing here is read, so a file that another
-    /// process holds open (an antivirus scan of a fresh file, a backup agent) is left for the next open instead of
-    /// failing this one. A failed open marks the index as failed, and the host would rebuild it from scratch.
-    /// </summary>
-    /// <summary>
     /// The codebook a seal encodes with. It is trained from the rows (full precision, straight from the write buffer)
     /// of the first seal with at least <see cref="Int8Codebook.MinTrainRows"/> rows, and saved before any segment
     /// refers to it; it never changes afterwards, so compaction can copy int8 vectors (see <see cref="Int8Codebook"/>).
@@ -449,6 +443,12 @@ public sealed partial class VectorIndex : IDisposable
         }
     }
 
+    /// <summary>
+    /// Deletes what the manifest does not reference: segment directories of unpublished seals and merges, and
+    /// tombstone generations other than the live one. Best effort: nothing here is read, so a file that another
+    /// process holds open (an antivirus scan of a fresh file, a backup agent) is left for the next open instead of
+    /// failing this one. A failed open marks the index as failed, and the host would rebuild it from scratch.
+    /// </summary>
     private static void CollectGarbage(string directory, Manifest manifest)
     {
         var live = manifest.Segments.ToDictionary(s => SegmentBuilder.SegmentDirectoryName(s.Id), s => s.TombstoneGeneration);

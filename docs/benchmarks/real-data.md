@@ -1,26 +1,31 @@
 # Real data: 12.8M to 1.0B vectors, and MongoDB sync latency
 
 Madelene on public embedding datasets instead of the synthetic CLIP-like data, plus a study of how long a
-MongoDB write takes to become searchable. Two rounds: a baseline on version 0.2.0-alpha.1 (27–29 Nov 2026), then
-the engine fixes for what it found, checked again at 20M and 100M (29–30 Nov 2026). Everything ran on one
-desktop: Intel Core Ultra 9 285 (24 cores, AVX2), 64 GB of RAM, one 2 TB NVMe drive, Windows 11, .NET 10.
+MongoDB write takes to become searchable. Three rounds: a baseline on 0.2.0-alpha.1 (27–29 Nov 2026), the fixes for
+what it found, released as 0.2.0-alpha.2 and checked at 20M and 100M (29–30 Nov), and the work released as
+0.3.0-beta.1, measured at 20M, 100M and 1.0B (2–7 Dec). Everything ran on one desktop: Intel Core Ultra 9 285 (24 cores, AVX2), 64 GB of RAM, one 2 TB NVMe drive, Windows 11, .NET 10.
 
 Raw reports are in [`bench-results/real-data/`](../../bench-results/real-data/). The harness is
 `tools/Madelene.Bench` (`real` mode, `RealDataBench.cs`), the shard fetcher and report scripts are in
-`tools/datasets/`, and the sync study is `tools/Madelene.SyncLatency/`.
+`tools/datasets/`, and the sync study is `tools/Madelene.SyncLatency/`. The reports in `0.3.0-beta.1/` come from
+development builds of that version; where a build's options differ from the released defaults, the text says so.
 
 ## Data and queries
 
 | Data | Vectors | Dim | Queries |
 |---|---:|---:|---|
 | DataComp `small` pool, CLIP ViT-L/14 image features | 12.8M | 768 | 1,000 CLIP text (caption) vectors |
-| DataComp `large` pool, same features | 20.5M, 101.5M, 1,011M | 768 | the same 1,000 caption vectors |
+| DataComp `large` pool, same features | 20.5M, 101.5M, 1,011M | 768 | the same 1,000 caption vectors, and CLIP image vectors (1,000 at 100M, 300 at 1.0B) |
 | BigANN DEEP | 100M | 96 | official queries |
 | BigANN Text-to-Image | 100M | 200 (dotProduct) | official text queries |
 
-Text queries against image vectors are the production case for CLIP-style embeddings, and the hard one: the
-nearest images to a caption are not where the image vectors cluster (the "modality gap"). The queries come from a
-shard that is never ingested.
+The two kinds of query behave differently, so they are reported separately:
+
+* Text→image (a caption searching images) is the hard case: the nearest images to a caption are not where the
+  image vectors cluster (the "modality gap").
+* Image→image (an image searching for similar images) is the easier one: the query sits close to one cluster.
+
+Both query sets come from a shard that is never ingested.
 
 Filter fields come from the data where it has them. `sourceId` is the image URL's domain hashed into 200 values,
 `tags` are caption words from a 500-word vocabulary (up to 18 per row), `timestamp` spreads rows evenly over the
@@ -40,72 +45,82 @@ whatever the data gives:
 Recall is against exact float32 search over the rows that match the filter, computed while each shard streams
 in (no cap on matching rows). Limit 24, `numCandidates` 360, repeat pass, after compaction, unless noted.
 
-## 100M, current query path
+## 100M
 
 DataComp `large`, 101.5M vectors in 100 daily buckets (1M-row IVF segments after compaction), 94 GB on disk,
-larger than the page cache. Measured on the build with fixes A–H and the seal pool, which has the same query path
-as the current code:
+larger than the page cache. `probeDistanceRatio` 0, the default:
 
-| Filter | Rows scored | Recall@24 | p50 | p99 | Recall, baseline |
-|---|---:|---:|---:|---:|---:|
-| tenant only | 2.48M | 0.724 | 27.0 ms | 43.0 ms | 0.554 |
-| + busiest source | 2.99M | 0.934 | 47.6 ms | 70.9 ms | 0.935 |
-| + mid source | 512k | 0.929 | 22.1 ms | 43.6 ms | 0.929 |
-| + 2 tags (AND) | 10k | 0.923 | 16.7 ms | 40.0 ms | 0.923 |
-| + tag OR + NOT | 1.28M | 0.934 | 30.8 ms | 51.7 ms | 0.934 |
-| + last 20 % of time | 629k | 0.814 | 15.0 ms | 30.1 ms | 0.652 |
-| + mid source + 5 % of time | 25k | 0.955 | 5.0 ms | 12.3 ms | 0.954 |
+| Filter | Text→image recall@24 | p50 | p99 | Image→image recall@24 | p50 | p99 |
+|---|---:|---:|---:|---:|---:|---:|
+| tenant only | 0.733 | 26.0 ms | 33 ms | 0.895 | 27.2 ms | 63 ms |
+| + busiest source | 0.952 | 44.8 ms | 86 ms | 0.952 | 49.2 ms | 111 ms |
+| + mid source | 0.949 | 16.7 ms | 32 ms | 0.972 | 18.0 ms | 55 ms |
+| + 2 tags (AND) | 0.949 | 3.4 ms | 19 ms | 0.962 | 6.6 ms | 46 ms |
+| + tag OR + NOT | 0.956 | 27.0 ms | 44 ms | 0.964 | 27.6 ms | 64 ms |
+| + last 20 % of time | 0.824 | 11.3 ms | 22 ms | 0.929 | 11.2 ms | 50 ms |
+| + mid source + 5 % of time | 0.979 | 4.0 ms | 6 ms | 0.992 | 4.5 ms | 7 ms |
 
-| | Value |
-|---|---:|
-| QPS, mixed filters, 1 / 4 / 16 clients | 33.0 / 47.1 / 52.3 (p99 692 ms at 16) |
-| Disk per vector | 924 B |
-| Compaction, 506 sealed segments into 100 | 75.9 min, write amplification 1.00 |
-| Peak private memory during compaction | 5.4 GB |
-| Managed heap after compaction | 0.69 GB |
-| Query p99 / max during compaction (tenant only, 5 queries/s) | 313 ms / 401 ms (baseline 8.7 s / 9.7 s) |
-| Upsert 100k rows (half existing ids) across 100 segments | 7.2k rows/s with `Upsert`; `UpsertMany` 105k rows/s |
-| Delete 25 % of one day | 46.6k rows/s |
-| Retention: drop 10 days (10.1M rows) | 0.43 s |
+These runs scored codes with the float lookup table. The integer scan (`scanQueryBits` 6) became the default
+afterwards; it has the same recall and was measured with `probeDistanceRatio` 0.1:
+
+| QPS, mixed filters, 1 / 4 / 16 clients | Text→image | Image→image |
+|---|---:|---:|
+| `probeDistanceRatio` 0, float table | 42.5 / 65.0 / 66.1 | 25.2 / 52.8 / 67.7 |
+| `probeDistanceRatio` 0.1, float table | 30.4 / 58.2 / 61.2 | 37.4 / 61.9 / 69.6 |
+| `probeDistanceRatio` 0.1, integer scan | 38.7 / 66.7 / 70.9 | 44.6 / 75.1 / 80.6 |
+
+The combination that ships, `probeDistanceRatio` 0 with the integer scan, has not been measured on its own.
+
+| | 0.2.0-alpha.2 | 0.3.0-beta.1 |
+|---|---:|---:|
+| Text→image recall, tenant only / last 20 % of time | 0.724 / 0.814 | 0.733 / 0.824 |
+| Text→image recall, the five selective filters | 0.923–0.955 | 0.949–0.979 |
+| Disk per vector | 924 B | 925 B |
+| Compaction, 506 sealed segments into 100 | 75.9 min | 29–34 min |
+| Peak private memory during compaction | 5.4 GB | 5–9 GB |
+| Managed heap after compaction | 0.69 GB | 0.73 GB |
+
+Measured on 0.2.0-alpha.2 and not repeated at 100M: query p99 / max during compaction 313 / 401 ms (8.7 / 9.7 s on
+0.2.0-alpha.1), `Upsert` 7.2k rows/s and `UpsertMany` 105k rows/s across 100 segments, deletes 46.6k rows/s, and
+retention of 10 days (10.1M rows) in 0.43 s.
 
 What sets these numbers:
 
-* Selective filters hold 0.92–0.96. The ceiling of about 0.95 is the int8 rescore copy on dense CLIP
-  neighbourhoods: `exact: true`, which scores every matching row with int8 vectors, reaches 0.946–0.958.
-* Broad filters lose recall on IVF segments with text queries. The centroids are trained on image vectors,
-  so the lists nearest a caption miss some of its neighbours. `probeFraction` 0.1 (the new default) recovers
-  part of it; 0.3 gives 0.847 unfiltered and 0.896 on the last 20 %, for 4–6 ms more p50. Same-modality queries do
-  not have the problem: image queries on the 12.8M index lose 2.5 points on IVF, DEEP gets 0.932 at 0.1.
-  `numCandidates` and `probeCandidateFactor` do not help; the loss is in list selection.
-* Before compaction, recall is higher for broad filters (0.915 unfiltered on 506 flat segments) and latency is
-  lower for selective ones.
-* Busiest source and OR + NOT are slowest because the filter, not the vector, picks the rows: 1.3–3.0M
-  int8-scored rows per query. They set the 16-client throughput.
+* Selective filters hold 0.95–0.99 for both kinds of query. Residual int8 vectors raised the ceiling: `exact: true`,
+  which scores every matching row with int8, reaches 0.968–0.991 for text queries (0.946–0.958 before).
+* Broad filters lose recall with text queries. The IVF centroids are trained on image vectors, so the lists
+  nearest a caption miss some of its neighbours. `probeDistanceRatio` 0.1 probes more lists for exactly those
+  queries: 0.886 unfiltered (36.7 ms p50) and 0.940 on the last 20 % of time.
+* Image queries don't gain from it (0.896 against 0.895), and barely pay for it.
+* Busiest source and OR + NOT are the slowest because the filter, not the vector, picks the rows: 1.3–3.0M codes
+  scored per query. They set the 16-client throughput.
 
-## Writes, current code
+## Writes and compaction, 20M
 
-DataComp `large`, 20.5M vectors in two daily buckets of 10M rows (the 1B bucket size), bulk compaction:
+DataComp `large`, 20.5M vectors in two daily buckets of 10M rows (the 1.0B bucket size), bulk compaction. The last
+column is two runs with the released sealing defaults (`sealThreads` 3, `maxPendingSeals` 3):
 
-| | 0.2.0-alpha.1 | Current |
-|---|---:|---:|
-| Insert rate (time inside `Insert`) | 80–82k rows/s (seals ran inside `Insert`) | 149k rows/s |
-| Inserts over 1 s / max | 81 / 4.4 s | 2 / 2.3 s |
-| Compaction | 17.5–18.8 min | 18.5 min |
-| Query p99 / max during compaction (tenant only) | 60 s / 66 s | 108 ms / 1.5 s |
-| Recall, busiest source / OR + NOT | 0.837 / 0.807 | 0.951 / 0.934 |
-| Peak private memory during compaction | 15.5–17.1 GB | 19.2–30.7 GB (see open questions) |
+| | 0.2.0-alpha.1 | 0.2.0-alpha.2 | 0.3.0-beta.1 |
+|---|---:|---:|---:|
+| Insert rate (time inside `Insert`) | 80–82k rows/s | 149k rows/s | 156–185k rows/s |
+| Inserts over 1 s / max | 81 / 4.4 s | 2 / 2.3 s | 0 / 0.9 s |
+| Compaction | 17.5–18.8 min | 18.5 min | 7.0–7.1 min |
+| Query p99 / max during compaction (tenant only) | 60 s / 66 s | 108 ms / 1.5 s | 92–103 / 134–178 ms |
+| Peak private memory during compaction | 15.5–17.1 GB | 19.2–30.7 GB | 15.4–18.9 GB |
 
-Seals now run in the background on two sealer threads, so the writer only waits when two buffers are already
-pending. The remaining stalls over 1 s are that wait. Busiest source and OR + NOT match 126k–295k rows of a
-10M-row segment; `flatScanFraction` keeps them on the flat path instead of probing IVF lists that hold few of
-their rows, at 2–3× the p50 (10.7 and 9.3 ms).
+Most of that peak is the benchmark's own garbage from the ingest phase: with a collection before compaction, the
+100M peak fell from 14–21 GB to 5–9 GB, and the heap of a 10M-row merge is about 3.5 GB.
+
+These runs had `flatScanFraction` 0.05, the old default, and scored 0.964 (busiest source) and 0.957 (OR + NOT) for
+text queries. It is off now, because of what it did at 1.0B (below). An index with segments over 2M rows that fits
+in RAM should turn it back on.
 
 ## MongoDB sync: write to searchable
 
 A writer inserts 768-d documents into MongoDB 8.0 (single-node replica set unless noted) at a fixed rate;
-the harness polls Madelene for each one. Commit → visible, ms:
+the harness polls Madelene for each one. The sync code has not changed since 0.2.0-alpha.2. Commit → visible, ms:
 
-| Scenario | 0.2.0-alpha.1 p50 / p99 / max | Current p50 / p99 / max |
+| Scenario | 0.2.0-alpha.1 p50 / p99 / max | 0.2.0-alpha.2 p50 / p99 / max |
 |---|---:|---:|
 | 1k writes/s | 6.3 / 85 / 1,344 | 2.1 / 4.9 / 38 |
 | 10k writes/s, ~10 searches/s | 206 / 1,832 / 2,079 | 4.7 / 62 / 221 |
@@ -119,33 +134,52 @@ With `w: "majority"`, a document is searchable 0.2–0.4 ms (p50) after the clie
 10k writes/s. An initial sync reads 40k documents/s (about 7 hours for 1B before compaction). Oplog
 rollover now triggers an automatic resync instead of stopping the sync.
 
-## 1.0B, baseline only
+## 1.0B
 
-The 1.0B run (DataComp `large`, 1,011M vectors, 100 daily buckets of 10M rows) used 0.2.0-alpha.1. It has not
-been repeated on the current code, so its recall figures for busiest source and OR + NOT (0.696 / 0.718), which
-`flatScanFraction` addresses, and its compaction stalls are out of date. What carries over:
+DataComp `large`, 1,011M vectors in 100 daily buckets of 10M rows, run on 5–7 Dec. The index is 931.6 GB, 14× the
+RAM, so most reads come from disk.
 
-| | 100M | 1.0B |
+Recall@24 and latency at the defaults (`probeDistanceRatio` 0, `flatScanFraction` 0), from the option sweep on a warm
+cache. Tenant only is 300 queries, the others 100:
+
+| Filter | Text→image recall@24 | p50 | p99 | Image→image recall@24 | p50 | p99 |
+|---|---:|---:|---:|---:|---:|---:|
+| tenant only | 0.802 | 430 ms | 5.4 s | 0.861 | 446 ms | 5.5 s |
+| + busiest source | 0.824 | 96 ms | 265 ms | 0.950 | 252 ms | 5.9 s |
+| + mid source | 0.966 | 106 ms | 319 ms | 0.968 | 106 ms | 352 ms |
+| + 2 tags (AND) | 0.958 | 36 ms | 208 ms | 0.966 | 37 ms | 239 ms |
+| + tag OR + NOT | 0.786 | 82 ms | 366 ms | 0.943 | 111 ms | 429 ms |
+| + last 20 % of time | 0.877 | 51 ms | 187 ms | 0.902 | 44 ms | 167 ms |
+| + mid source + 5 % of time | 0.962 | 34 ms | 62 ms | 0.980 | 35 ms | 93 ms |
+
+* `probeDistanceRatio` 0.1 raises text→image to 0.883 tenant only, 0.933 busiest source and 0.897 OR + NOT. It costs
+  latency: tenant only p50 goes to 1.2 s and p99 to 14 s. Image→image stays at 0.861.
+* Throughput with mixed filters was only measured at `probeDistanceRatio` 0.1: 0.69 / 0.85 / 0.87 QPS for text and
+  1.72 / 2.25 / 2.46 for images at 1 / 4 / 16 clients. 0.2.0-alpha.1 reached 2.7 / 4.7 / 6.2 for text, at much lower
+  recall (0.666 tenant only).
+* `flatScanFraction` 0.05, the old default, scanned 29.8M scattered rows for the busiest source: 0.974 recall, but
+  29.9 s per query. That is why it is off.
+
+Build and maintenance:
+
+| | 0.2.0-alpha.1 | 0.3.0-beta.1 |
 |---|---:|---:|
-| Index on disk | 93.8 GB | 930.6 GB (14× the RAM) |
-| Bytes per vector | 924 | 920 |
-| Insert rate | 76k rows/s | 74k rows/s |
-| Bulk compaction | 70.3 min | 14.6 h, write amplification 0.99 |
-| Unfiltered p50 / p99 | 30.5 / 72 ms | 287 / 552 ms |
-| Most selective filter p50 | 5 ms | 57 ms |
-| QPS, 16 clients | 54 | 6.2 |
-| Retention: drop 10 days | 0.36 s | 0.53 s (101.5M rows, 93.4 GB freed) |
+| Index on disk / per vector | 930.6 GB / 920 B | 931.6 GB / 921 B |
+| Insert rate (time inside `Insert`) | 74k rows/s | 146k rows/s |
+| Inserts of 1 s or more / max | not compared | 34 / 13.8 s |
+| Bulk compaction | 14.6 h | 5.7 h (4,144 segments into 100), 12.0 GB peak private memory |
+| Text→image, tenant only: recall / p50 | 0.666 / 287 ms | 0.802 / 430 ms |
+| Retention: drop 10 days (101.5M rows) | 0.53 s | 1.2 s |
 
-At 1B the index is disk-bound: rescoring reads int8 vectors at random from NVMe. Storage, ingest and write
-amplification scale linearly; latency, throughput and upserts do not.
+On the 1.0B index `Upsert` runs at 1.4k rows/s and `UpsertMany` at 31k rows/s. Deleting 2.5M rows took 2.6 min
+(16.5k rows/s), and rewriting their segment 3.2 min.
 
 ## Open questions
 
-* Memory during compaction: With parallel seals, two of three 20M runs kept up to 31 GB committed during a
-  10M-row merge (19–21 GB before), with the same 11–15 GB live heap. All of it is returned when the merge ends.
-  The cause is not established.
-* The forced GC after `Compact()` (`releaseMemoryAfterCompaction`) stops all threads for 1.5–2.2 s after a
-  10M-row merge. With 1M-row buckets the slowest query during compaction was 0.4 s. Hosts that need low tail latency can turn it off.
-* Max insert latency is still over 1 s with 10M-row buckets (2.3 s). `sealThreads` 3 or `maxPendingSeals` 3
-  would likely close it, at one more 250k-row buffer (~0.8 GB at 768-d). Not measured.
-* The current write path at 100M and 1B: Parallel seals were measured at 20M; at 100M only the sync used them.
+* Long inserts. At 1.0B, 34 inserts took 1 s or more and the slowest 13.8 s, while the shard download and the
+  ground-truth computation shared the machine. Most of them (25) had 750k rows buffered: three full buffers waiting to be
+  sealed. At 100M
+  the slowest was 1.1–2.2 s. There is no upper bound.
+* Throughput at 1.0B with `probeDistanceRatio` 0 has not been measured.
+* Tail latency at 1.0B. Unfiltered queries have a p99 of 5 s or more, because the IVF lists they need are often not
+  in the page cache.
