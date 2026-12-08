@@ -51,8 +51,11 @@ public sealed record MadeleneIndexOptions
     /// A filtered probe scores only the matching rows of a list, so up to 1 / s the query scores no more rows than
     /// an unfiltered one at the floor, while it reaches deeper lists, where matches of an attribute that clusters
     /// away from the query sit. 1 or less turns it off; unfiltered queries are not affected.
+    /// Off by default: it pays off when queries come from a different modality than the stored vectors (text queries
+    /// over image embeddings), where 2 to 4 recovers most of the gap to exact search; same-modality queries gain nothing
+    /// and score more rows.
     /// </summary>
-    public double FilteredProbeBoost { get; init; } = 4.0;
+    public double FilteredProbeBoost { get; init; } = 1.0;
 
     /// <summary>Lists are probed (best-first across all searched segments) until they hold this × the rescore pool matching rows.</summary>
     public double ProbeCandidateFactor { get; init; } = 8.0;
