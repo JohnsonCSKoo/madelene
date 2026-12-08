@@ -224,7 +224,8 @@ namespace Madelene.Bench
         /// <summary>Streaming mode runs exact search only for scenarios with at most this many matching rows.</summary>
         public long ExactMaxRows { get; init; } = 2_000_000;
 
-        /// <summary>Reuse an existing, complete index in --dir instead of rebuilding it (use with --keep).</summary>
+        /// <summary>Reuse an existing, complete index in --dir instead of rebuilding it (use with --keep). An index
+        /// that exists but can't be reused stops the run instead of being dropped.</summary>
         public bool Reuse { get; init; }
 
         /// <summary>(limit, numCandidates) shapes to measure; the first one is also used for the load test.</summary>

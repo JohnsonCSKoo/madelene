@@ -52,6 +52,13 @@ internal static class StreamingBench
         var total = Stopwatch.StartNew();
         double ingestSeconds = 0, compactSeconds = 0;
         VectorIndex index;
+        if (options.Reuse && (engine.FailedIndexes.ContainsKey("bench")
+            || (engine.TryGetIndex("bench", out var other) && (other.Checkpoint != "bench" || other.GetStatistics().LiveSegmentRows != options.Rows))))
+        {
+            // Don't fall through to the build path, which drops the index: stop and leave it as it is.
+            throw new InvalidOperationException($"--reuse: the index in {dir} can't be reused (unreadable, interrupted, or a different row count). Nothing was changed; run without --reuse to rebuild it.");
+        }
+
         if (options.Reuse && engine.TryGetIndex("bench", out var existing) && existing.Checkpoint == "bench"
             && existing.GetStatistics().LiveSegmentRows == options.Rows)
         {

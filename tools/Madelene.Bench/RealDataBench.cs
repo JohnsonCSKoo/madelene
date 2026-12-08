@@ -57,6 +57,8 @@ internal static class RealDataBench
         var shardSource = new ShardSource(o.ShardDir, o.Days, o.Shards, start, o.Seed);
         var ranksPath = Path.Combine(o.IndexDir, "ranks.json");
         var shardsPath = Path.Combine(o.IndexDir, "shards.json");
+        if ((o.Reuse || o.ResumeCompaction) && !File.Exists(ranksPath))
+            throw new InvalidOperationException($"{(o.ResumeCompaction ? "--resume-compaction" : "--reuse")}: {ranksPath} is missing, so {o.IndexDir} holds no index from an earlier run. Nothing was changed.");
         string[][] ranks;
         if ((o.Reuse || o.ResumeCompaction) && File.Exists(ranksPath))
         {
@@ -105,6 +107,27 @@ internal static class RealDataBench
         long rows;
         Truth truth;
         var ingestPath = Path.Combine(o.IndexDir, "ingest.json");
+        if (o.Reuse || o.ResumeCompaction)
+        {
+            // Never fall through to the build path below: it drops the existing index, and at 1B the shards it
+            // was built from are gone (a mutated 1B index was lost this way). Stop and leave the index as it is.
+            var flag = o.ResumeCompaction ? "--resume-compaction" : "--reuse";
+            string? problem = null;
+            if (engine.FailedIndexes.TryGetValue(IndexName, out var openError))
+                problem = $"the index in {o.IndexDir} could not be opened ({openError.Message})";
+            else if (!engine.TryGetIndex(IndexName, out var found))
+                problem = $"there is no index in {o.IndexDir}";
+            else if (!o.ResumeCompaction && found.Checkpoint != "bench")
+                problem = $"the index checkpoint is '{found.Checkpoint}', not 'bench' (interrupted, or changed by --mutation-tests, so its saved truth no longer matches)";
+            else if (!File.Exists(truthPath))
+                problem = $"{truthPath} is missing";
+            if (problem != null)
+            {
+                engine.Dispose();
+                throw new InvalidOperationException($"{flag}: {problem}. Nothing was changed; run without {flag} to build a new index.");
+            }
+        }
+
         if (o.ResumeCompaction && engine.TryGetIndex(IndexName, out var ingested) && File.Exists(truthPath))
         {
             // Compaction was interrupted (merges in progress are discarded on open): compact the ingested index
