@@ -247,12 +247,12 @@ public sealed partial class VectorIndex
     /// <see cref="MadeleneIndexOptions.FlatScanFraction"/> of their rows) are scanned whole. The other segments
     /// share one IVF probe budget: lists are ranked by their centroid's similarity to the query across all of
     /// them and taken best-first until they hold <see cref="MadeleneIndexOptions.ProbeCandidateFactor"/> × pool
-    /// matching rows and at least the list floor (<see cref="MadeleneIndexOptions.ProbeFraction"/> × mean lists
-    /// per segment × √segments). The scan therefore grows with the pool and slowly with the segment count,
-    /// instead of linearly with it. With <see cref="MadeleneIndexOptions.ProbeDistanceRatio"/> the floor is raised,
-    /// per query, to the number of lists nearly as close as the nearest one (capped at
-    /// <see cref="MadeleneIndexOptions.MaxProbeFraction"/> in the same units). Centroid scoring runs per segment
-    /// in parallel.
+    /// matching rows and at least the list floor (<see cref="MadeleneIndexOptions.ProbeFraction"/> × IVF lists ÷
+    /// √effective segments, see <see cref="ListsPerProbeFraction"/>). The scan therefore grows with the pool and
+    /// slowly with the index size, and doesn't depend on how compaction split the rows into segments. With
+    /// <see cref="MadeleneIndexOptions.ProbeDistanceRatio"/> the floor is raised, per query, to the number of lists
+    /// nearly as close as the nearest one (capped at <see cref="MadeleneIndexOptions.MaxProbeFraction"/> in the same
+    /// units). Centroid scoring runs per segment in parallel.
     /// </summary>
     private (List<WorkItem> Work, int Flat, int Ivf) Plan(VectorSearchRequest request, float[] query,
         List<(Segment Segment, Bitset? Mask, int Matched)> candidates, int poolSize)
@@ -332,7 +332,7 @@ public sealed partial class VectorIndex
         if (ivf == 0)
             return (work, flat, ivf);
 
-        var listsPerFraction = (double)ivfLists / ivf * System.Math.Sqrt(ivf);
+        var listsPerFraction = ListsPerProbeFraction(ivfLists, ivf, ivfRows, options.ProbeSegmentRows);
         var floor = (long)System.Math.Ceiling(options.ProbeFraction * listsPerFraction);
         if (options.ProbeDistanceRatio > 0)
             floor = System.Math.Max(floor, System.Math.Min(
@@ -375,6 +375,22 @@ public sealed partial class VectorIndex
             return floor;
         var multiplier = System.Math.Min((double)rows / matched, boost);
         return (long)System.Math.Ceiling(floor * multiplier);
+    }
+
+    /// <summary>
+    /// Lists per unit of <see cref="MadeleneIndexOptions.ProbeFraction"/>: IVF lists ÷ √(effective segments). The
+    /// effective count is the IVF segments, but at most rows ÷ <paramref name="segmentRows"/> and at least 1, so
+    /// segments smaller than <paramref name="segmentRows"/> are counted as if merged to that size. Lists per segment
+    /// grow as √rows, so the floor then scans ProbeFraction × rows ÷ √(rows ÷ segmentRows) rows whatever the
+    /// split (per-list skew aside). With plain √segments, 100M rows in 100 segments of 1M scanned a third of the
+    /// rows that 10 segments of 10M did. 0 (or segments of at least that size): lists ÷ √segments.
+    /// </summary>
+    internal static double ListsPerProbeFraction(long lists, int segments, long rows, long segmentRows)
+    {
+        double effective = segments;
+        if (segmentRows > 0)
+            effective = System.Math.Clamp((double)rows / segmentRows, 1, segments);
+        return lists / System.Math.Sqrt(effective);
     }
 
     /// <summary>

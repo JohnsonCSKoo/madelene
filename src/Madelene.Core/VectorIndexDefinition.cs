@@ -27,9 +27,20 @@ public sealed record MadeleneIndexOptions
 
     /// <summary>
     /// Floor on the IVF lists probed per query, as a fraction of one segment's lists. The searched IVF segments
-    /// share one budget: the floor is this × mean lists per segment × √(IVF segments searched).
+    /// share one budget: the floor is this × IVF lists searched ÷ √(effective segments), where the effective
+    /// segment count is the IVF segments searched, but at most their rows ÷ <see cref="ProbeSegmentRows"/> (and at least 1).
     /// </summary>
     public double ProbeFraction { get; init; } = 0.1;
+
+    /// <summary>
+    /// Segment size the probe floor assumes. IVF segments smaller than this are counted as if they were merged into
+    /// segments of this many rows, so a query scans about the same share of the rows whether compaction left
+    /// 10 segments of 10M rows or 100 of 1M. Without it the floor's share falls as 1/√segments: at 100M rows, 1M-row
+    /// segments scanned a third of the rows that 10M-row segments did, and unfiltered text→image recall@24 fell from
+    /// 0.900 to 0.733. Segments at or above this size are unaffected (1B rows in 10M-row segments, for one).
+    /// 0 turns it off (the 0.3.0 floor).
+    /// </summary>
+    public long ProbeSegmentRows { get; init; } = 10_000_000;
 
     /// <summary>
     /// Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's
@@ -192,7 +203,7 @@ public sealed record VectorIndexDefinition
             throw new ArgumentOutOfRangeException(nameof(Dimensions), Dimensions, "numDimensions must be between 8 and 8192.");
         if (Options.SealRows < 1 || Options.IvfMinRows < 2 || Options.MergeFactor < 2 || Options.MaxPendingSeals < 1 || Options.SealThreads < 1
             || Options.CompactionThreads < 0 || Options.FlatScanFraction is < 0 or > 1
-            || Options.ProbeDistanceRatio < 0 || Options.MaxProbeFraction < 0 || Options.FilteredProbeBoost < 0 || Options.RescorePrefetchMinCandidates < 0 || Options.ScanQueryBits is not (0 or (>= 4 and <= 8)) || Options.CodeBits is not (1 or 2))
+            || Options.ProbeDistanceRatio < 0 || Options.MaxProbeFraction < 0 || Options.FilteredProbeBoost < 0 || Options.ProbeSegmentRows < 0 || Options.RescorePrefetchMinCandidates < 0 || Options.ScanQueryBits is not (0 or (>= 4 and <= 8)) || Options.CodeBits is not (1 or 2))
             throw new ArgumentException("Invalid index options.");
     }
 
@@ -244,6 +255,7 @@ public sealed record VectorIndexDefinition
                 IvfMinRows = m["ivfMinRows"]?.GetValue<int>() ?? options.IvfMinRows,
                 IvfListsPerSqrtRow = m["ivfListsPerSqrtRow"]?.GetValue<double>() ?? options.IvfListsPerSqrtRow,
                 ProbeFraction = m["probeFraction"]?.GetValue<double>() ?? options.ProbeFraction,
+                ProbeSegmentRows = m["probeSegmentRows"]?.GetValue<long>() ?? options.ProbeSegmentRows,
                 ProbeCandidateFactor = m["probeCandidateFactor"]?.GetValue<double>() ?? options.ProbeCandidateFactor,
                 ProbeDistanceRatio = m["probeDistanceRatio"]?.GetValue<double>() ?? options.ProbeDistanceRatio,
                 MaxProbeFraction = m["maxProbeFraction"]?.GetValue<double>() ?? options.MaxProbeFraction,
@@ -309,6 +321,7 @@ public sealed record VectorIndexDefinition
                 ["ivfMinRows"] = Options.IvfMinRows,
                 ["ivfListsPerSqrtRow"] = Options.IvfListsPerSqrtRow,
                 ["probeFraction"] = Options.ProbeFraction,
+                ["probeSegmentRows"] = Options.ProbeSegmentRows,
                 ["probeCandidateFactor"] = Options.ProbeCandidateFactor,
                 ["probeDistanceRatio"] = Options.ProbeDistanceRatio,
                 ["maxProbeFraction"] = Options.MaxProbeFraction,

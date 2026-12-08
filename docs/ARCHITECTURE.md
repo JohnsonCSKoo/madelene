@@ -186,7 +186,8 @@ compactions never change its answer midway.
    * The other segments share **one probe budget**. The query's similarity to every centroid is computed (per
      segment, in parallel), each segment's lists are sorted best first, and a heap merges them across segments.
      Lists are taken best first until they hold `probeCandidateFactor × pool` matching rows (exact counts from
-     the row bitset) and at least the floor of `probeFraction × mean lists per segment × √(IVF segments)` lists.
+     the row bitset) and at least the floor of `probeFraction × IVF lists ÷ √(effective segments)` lists, where
+     effective segments = IVF rows ÷ `probeSegmentRows` (10M), between 1 and the IVF segment count.
 6. **Scan codes** for the chosen rows in parallel across cores, keeping the best `pool` estimates.
 7. **Rescore** the pool with int8 vectors.
 8. **Merge** with an exact scan of the in-memory write buffer and of buffers waiting to be sealed, drop
@@ -198,7 +199,13 @@ Up to version 0.1 each segment was planned as if it held all of the query's matc
 alone had `probeCandidateFactor × pool` matching rows. With 100 daily segments that read about 9 % of every
 segment, and the work grew linearly with the number of segments: at 1B rows (1,000 segments of 1M) a broad query
 would have scanned about 90M codes. Ranking lists across segments instead puts the budget where the query's
-neighbours are. The scan then grows with the pool (and with √segments through the floor), not with the data.
+neighbours are. The scan then grows with the pool (and with √(rows ÷ 10M) through the floor), not linearly with the data.
+
+Up to 0.3.0 the floor was `probeFraction × mean lists per segment × √segments`. Lists per segment grow as √rows,
+so that floor is a constant number of lists for a given index size, and the rows it covers shrink as the same
+rows are split into more, smaller segments: 100M rows in 100 segments of 1M scanned a third of the rows that 10
+segments of 10M did, and text→image recall@24 fell from 0.900 to 0.733. `probeSegmentRows` counts small segments
+as if merged to 10M rows, so the floor covers the same rows whatever compaction left.
 The 100M measurements before and after the change are in [Performance](#12-performance).
 
 ### Filter support

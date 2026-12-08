@@ -128,6 +128,31 @@ public sealed class PlannerTests
     }
 
     [Fact]
+    public void ProbeFloorScansTheSameRowsWhateverTheSegmentSplit()
+    {
+        const long rows = 100_000_000, reference = 10_000_000;
+        static long Lists(long segmentRows) => (long)System.Math.Round(2 * System.Math.Sqrt(segmentRows));
+
+        // 10 × 10M rows (6,325 lists of ~1,581 rows) vs 100 × 1M rows (2,000 lists of 500 rows).
+        var large = VectorIndex.ListsPerProbeFraction(10 * Lists(10_000_000), 10, rows, reference);
+        var small = VectorIndex.ListsPerProbeFraction(100 * Lists(1_000_000), 100, rows, reference);
+        var largeRows = large * (rows / (10.0 * Lists(10_000_000)));
+        var smallRows = small * (rows / (100.0 * Lists(1_000_000)));
+        Assert.InRange(smallRows / largeRows, 0.99, 1.01);
+        // Segments at the reference size keep lists ÷ √segments.
+        Assert.Equal(10 * Lists(10_000_000) / System.Math.Sqrt(10), large, 6);
+
+        // 0 is the 0.3.0 floor: lists ÷ √segments, a third of the rows at 1M-row segments.
+        var old = VectorIndex.ListsPerProbeFraction(100 * Lists(1_000_000), 100, rows, 0);
+        Assert.Equal(100 * Lists(1_000_000) / 10.0, old, 6);
+        Assert.InRange(old / small, 0.31, 0.32);
+
+        // An index smaller than the reference counts as one segment; a segment larger than it is unaffected.
+        Assert.Equal(4_000, VectorIndex.ListsPerProbeFraction(4_000, 2, 2_000_000, reference), 6);
+        Assert.Equal(14_142, VectorIndex.ListsPerProbeFraction(14_142, 1, 50_000_000, reference), 6);
+    }
+
+    [Fact]
     public void NearlyNearestListsCountsListsWithinTheDistanceRatio()
     {
         var query = TestData.Normalize([1f, 0f, 0f, 0f, 0f, 0f, 0f, 0f]);
