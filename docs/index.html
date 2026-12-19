@@ -1,310 +1,788 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-type="software">
 <head>
-<script>try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
-<meta name="color-scheme" content="dark light">
+<script>try{const t=localStorage.getItem('theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;}catch(e){}</script>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="page-type" content="software">
+<meta name="site-kind" content="software">
 <title>Madelene: filtered vector search on disk</title>
-<meta name="description" content="An embedded .NET library that answers MongoDB $vectorSearch queries from NVMe, for vector indexes bigger than RAM.">
+<meta name="description" content="An embedded .NET 10 library that answers MongoDB $vectorSearch queries from NVMe, for vector indexes bigger than RAM.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Madelene: filtered vector search on disk">
-<meta property="og:description" content="An embedded .NET library that answers MongoDB $vectorSearch queries from NVMe, for vector indexes bigger than RAM.">
+<meta property="og:description" content="An embedded .NET 10 library that answers MongoDB $vectorSearch queries from NVMe, for vector indexes bigger than RAM.">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
-<link rel="preconnect" href="https://api.fontshare.com">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://api.fontshare.com/v2/css?f[]=switzer@400,500&display=swap" rel="stylesheet">
-<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="assets/site.css">
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="nav-wrap">
-  <nav class="nav container" aria-label="Main">
-    <a class="wordmark" href="#top">Madelene</a>
+  <nav class="nav wrap" aria-label="Main">
+    <a class="brand" href="#top">
+      <img src="assets/icon.svg" alt="" width="22" height="22">
+      <span>Madelene</span>
+    </a>
     <ul class="nav-links">
-      <li><a href="#query">How a query runs</a></li>
-      <li><a href="#numbers">The numbers</a></li>
-      <li><a href="#mongo">With MongoDB</a></li>
+      <li><a href="#query">Disk layout</a></li>
+      <li><a href="#numbers">Benchmarks</a></li>
+      <li><a href="#mongo">MongoDB</a></li>
+      <li><a href="#surface">Query surface</a></li>
     </ul>
-    <button class="theme-toggle" type="button" aria-label="Switch to light theme" hidden>
-      <svg class="i-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
-      <svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
-    </button>
-    <a class="btn btn--quiet nav-action" href="https://github.com/JohnsonCSKoo/madelene">GitHub</a>
+    <div class="nav-actions">
+      <button class="icon-btn theme-toggle" type="button" aria-label="Switch to light theme" hidden>
+        <svg class="i-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        <svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
+      <a class="btn nav-gh" href="https://github.com/JohnsonCSKoo/madelene">GitHub</a>
+      <button class="icon-btn menu-toggle" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-nav">
+        <svg class="i-menu" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        <svg class="i-close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
   </nav>
 </header>
 
+<div class="mobile-nav" id="mobile-nav" hidden>
+  <nav aria-label="Mobile">
+    <ul>
+      <li><a href="#query">Disk layout</a></li>
+      <li><a href="#numbers">Benchmarks</a></li>
+      <li><a href="#mongo">MongoDB</a></li>
+      <li><a href="#surface">Query surface</a></li>
+      <li><a href="#benchmark">Run benchmark</a></li>
+    </ul>
+    <div class="mobile-nav-actions">
+      <a class="btn btn--primary" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md">Read the guide</a>
+      <a class="btn" href="https://github.com/JohnsonCSKoo/madelene">View on GitHub</a>
+    </div>
+  </nav>
+</div>
+
 <main id="main">
   <section class="hero" id="top" aria-labelledby="hero-title">
-    <div class="container hero-grid">
-      <div class="hero-text">
+    <div class="wrap grid-12">
+      <div class="hero-copy col-left">
+        <p class="hero-meta">Beta 0.3 · .NET 10 · Apache-2.0</p>
         <h1 id="hero-title">Vector search for indexes bigger than RAM</h1>
-        <p class="lead">An embedded .NET library that answers MongoDB <code>$vectorSearch</code> queries from NVMe.</p>
-        <div class="actions">
-          <a class="btn btn--primary" href="https://github.com/JohnsonCSKoo/madelene">View on GitHub</a>
-          <a class="btn btn--quiet" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md">Read the guide</a>
+        <p class="hero-lead">
+          An embedded .NET library that answers MongoDB <code>$vectorSearch</code> queries from NVMe.
+          MongoDB stays the record; Madelene returns <code>_id</code>s and scores, and nothing per-vector has to stay in RAM.
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn btn--primary" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md">Read the guide</a>
+          <a class="btn" href="https://github.com/JohnsonCSKoo/madelene">View on GitHub</a>
         </div>
-        <p class="status">Beta, version 0.3. Apache-2.0.</p>
+
+        <div class="install" aria-label="NuGet install command">
+          <div class="install-head">
+            <div class="install-tabs" role="group" aria-label="Package">
+              <button class="install-tab" type="button" data-pkg="core" aria-pressed="true">Madelene.Core</button>
+              <button class="install-tab" type="button" data-pkg="mongo" aria-pressed="false">Madelene.Mongo</button>
+            </div>
+            <span class="hero-meta">NuGet</span>
+          </div>
+          <div class="install-row">
+            <code class="install-cmd" id="install-cmd"><span class="prompt">$</span>dotnet add package Madelene.Core --prerelease</code>
+            <button class="copy-btn" type="button" data-copy-target="#install-cmd" data-copy-text="dotnet add package Madelene.Core --prerelease">Copy</button>
+          </div>
+        </div>
       </div>
 
-      <div class="planner well ticks" role="group" aria-labelledby="planner-title">
-        <div class="planner-head">
-          <p class="planner-title" id="planner-title">100M CLIP vectors in 100 daily segments</p>
-          <p class="planner-size"><span class="measure">94<small>GB</small></span> on disk, <span class="measure">64<small>GB</small></span> RAM</p>
+      <div class="planner col-right" id="planner" role="region" aria-labelledby="planner-heading">
+        <div class="planner-top">
+          <p class="planner-title" id="planner-heading">101.5M CLIP vectors in 100 daily segments</p>
+          <div class="scale-switch" role="group" aria-label="Dataset scale">
+            <button class="scale-btn" type="button" data-scale="100m" aria-pressed="true">100M (94 GB)</button>
+            <button class="scale-btn" type="button" data-scale="1b" aria-pressed="false">1.0B (932 GB)</button>
+          </div>
         </div>
-        <fieldset class="seg">
-          <legend class="visually-hidden">Filter</legend>
-          <input type="radio" name="q" id="q1" checked><label for="q1">Tenant only</label>
-          <input type="radio" name="q" id="q2"><label for="q2">+ busiest source</label>
-          <input type="radio" name="q" id="q3"><label for="q3">+ mid source</label>
-          <input type="radio" name="q" id="q4"><label for="q4">+ 2 tags</label>
-          <input type="radio" name="q" id="q5"><label for="q5">+ tag OR, NOT</label>
-          <input type="radio" name="q" id="q6"><label for="q6">+ last 20% of time</label>
-          <input type="radio" name="q" id="q7"><label for="q7">+ mid source, 5% of time</label>
-        </fieldset>
-        <div class="days" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-        <div class="readout" aria-live="polite" aria-atomic="true">
-          <ul class="key">
-            <li aria-hidden="true"><i class="key-on"></i>Segment searched</li>
-            <li aria-hidden="true"><i class="key-off"></i>Skipped by time</li>
-            <li><i class="key-fill"></i>Rows matching <span class="measure"><span data-q="1">100<small>%</small></span><span data-q="2">2.9<small>%</small></span><span data-q="3">0.50<small>%</small></span><span data-q="4">0.010<small>%</small></span><span data-q="5">1.3<small>%</small></span><span data-q="6">20<small>%</small></span><span data-q="7">0.025<small>%</small></span></span></li>
-          </ul>
-          <table class="results results--planner" role="table" aria-label="Results by query type">
-            <thead role="rowgroup">
-              <tr role="row"><th role="columnheader" scope="col" class="corner">Query</th><th role="columnheader" scope="col">Rows scored</th><th role="columnheader" scope="col">Recall@24</th><th role="columnheader" scope="col">p50</th></tr>
-            </thead>
-            <tbody role="rowgroup">
-              <tr role="row">
-                <th role="rowheader" scope="row">Text-to-image <span class="by">search by caption</span></th>
-                <td role="cell" class="measure"><span data-q="1">7.50<small>M</small></span><span data-q="2">2.99<small>M</small></span><span data-q="3">512<small>k</small></span><span data-q="4">10<small>k</small></span><span data-q="5">1.28<small>M</small></span><span data-q="6">2.67<small>M</small></span><span data-q="7">25<small>k</small></span></td>
-                <td role="cell" class="measure"><span data-q="1">0.887</span><span data-q="2">0.953</span><span data-q="3">0.947</span><span data-q="4">0.949</span><span data-q="5">0.957</span><span data-q="6">0.940</span><span data-q="7">0.979</span></td>
-                <td role="cell" class="measure"><span data-q="1">34.5<small>ms</small></span><span data-q="2">46.3<small>ms</small></span><span data-q="3">19.2<small>ms</small></span><span data-q="4">10.6<small>ms</small></span><span data-q="5">25.7<small>ms</small></span><span data-q="6">14.6<small>ms</small></span><span data-q="7">4.0<small>ms</small></span></td>
-              </tr>
-              <tr role="row">
-                <th role="rowheader" scope="row">Image-to-image <span class="by">search by image</span></th>
-                <td role="cell" class="measure"><span data-q="1">2.37<small>M</small></span><span data-q="2">2.99<small>M</small></span><span data-q="3">512<small>k</small></span><span data-q="4">10<small>k</small></span><span data-q="5">1.28<small>M</small></span><span data-q="6">579<small>k</small></span><span data-q="7">25<small>k</small></span></td>
-                <td role="cell" class="measure"><span data-q="1">0.896</span><span data-q="2">0.952</span><span data-q="3">0.969</span><span data-q="4">0.963</span><span data-q="5">0.962</span><span data-q="6">0.930</span><span data-q="7">0.993</span></td>
-                <td role="cell" class="measure"><span data-q="1">24.4<small>ms</small></span><span data-q="2">46.1<small>ms</small></span><span data-q="3">25.2<small>ms</small></span><span data-q="4">7.1<small>ms</small></span><span data-q="5">25.8<small>ms</small></span><span data-q="6">10.3<small>ms</small></span><span data-q="7">4.0<small>ms</small></span></td>
-              </tr>
-            </tbody>
-          </table>
-          <p class="planner-note"><code>probeDistanceRatio</code> 0.1. At the default, 0, tenant-only text recall is 0.733 (26.0 ms).</p>
+
+        <div class="footprint" aria-label="Disk size versus host RAM">
+          <div class="footprint-labels">
+            <span>Host RAM: <strong>64 GB</strong></span>
+            <span id="footprint-disk-label">On disk: <strong>94 GB (1.5× RAM)</strong></span>
+          </div>
+          <div class="footprint-track" aria-hidden="true">
+            <div class="footprint-disk"></div>
+            <div class="footprint-ram" id="footprint-ram" style="width: 68%"></div>
+          </div>
         </div>
+
+        <div class="filter-chips" role="group" aria-label="Filter">
+          <button class="filter-chip" type="button" data-filter="0" aria-pressed="true">Tenant only</button>
+          <button class="filter-chip" type="button" data-filter="1" aria-pressed="false">+ busiest source</button>
+          <button class="filter-chip" type="button" data-filter="2" aria-pressed="false">+ mid source</button>
+          <button class="filter-chip" type="button" data-filter="3" aria-pressed="false">+ 2 tags</button>
+          <button class="filter-chip" type="button" data-filter="4" aria-pressed="false">+ tag OR, NOT</button>
+          <button class="filter-chip" type="button" data-filter="5" aria-pressed="false">+ last 20% time</button>
+          <button class="filter-chip" type="button" data-filter="6" aria-pressed="false">+ mid source, 5% time</button>
+        </div>
+
+        <div class="segments-head">
+          <span>100 daily segments</span>
+          <strong id="planner-strategy">IVF probe (100 segments)</strong>
+        </div>
+
+        <div class="days-grid" id="days-grid" aria-hidden="true"></div>
+
+        <ul class="segments-legend">
+          <li><i class="swatch swatch--active" aria-hidden="true"></i>Searched <strong id="leg-searched">100</strong></li>
+          <li><i class="swatch swatch--pruned" aria-hidden="true"></i>Skipped by time <strong id="leg-pruned">0</strong></li>
+          <li>Rows matching <strong id="leg-match">100%</strong></li>
+        </ul>
+
+        <table class="planner-table" aria-live="polite" aria-label="Query results by modality">
+          <thead>
+            <tr>
+              <th>Query</th>
+              <th>Recall@24</th>
+              <th>p50</th>
+              <th id="planner-third-head">Rows scored</th>
+            </tr>
+          </thead>
+          <tbody class="tabular">
+            <tr>
+              <th>Text to image <small>by caption</small></th>
+              <td id="t-recall">0.887</td>
+              <td id="t-p50">34.5<small>ms</small></td>
+              <td id="t-third">7.50<small>M</small></td>
+            </tr>
+            <tr>
+              <th>Image to image <small>by image</small></th>
+              <td id="i-recall">0.896</td>
+              <td id="i-p50">24.4<small>ms</small></td>
+              <td id="i-third">2.37<small>M</small></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <p class="planner-note" id="planner-footnote">
+          100M run at <code>probeDistanceRatio</code> 0.1 (integer scan, warm cache). At the default, 0, tenant-only text recall is 0.733 (26.0 ms).
+        </p>
       </div>
     </div>
   </section>
 
   <section class="section" id="query" aria-labelledby="query-title">
-    <div class="container">
-      <div class="head-split reveal">
-        <h2 id="query-title">How a query reads the disk</h2>
-        <p class="lead">One vector takes 925 bytes on disk. A query barely touches the biggest part.</p>
+    <div class="wrap">
+      <div class="grid-12 section-head">
+        <h2 class="col-left" id="query-title">How a query reads the disk</h2>
+        <p class="section-lead col-right">
+          One 768-d vector takes 925 bytes on disk. A query narrows segments and candidates first so it barely touches the 773-byte int8 vector.
+        </p>
       </div>
-      <div class="pinned reveal">
-        <div class="pin-visual">
-          <div class="bytes well ticks" data-step="0">
-            <svg class="byte-map" viewBox="0 0 444 300" role="img" aria-label="The 925 bytes of one vector on disk, one square per byte, grouped by part">
-              <defs><pattern id="cell" width="12" height="12" patternUnits="userSpaceOnUse"><rect class="cell" width="10" height="10"/></pattern><mask id="cells" style="mask-type: alpha"><rect width="444" height="300" fill="url(#cell)"/></mask></defs><g mask="url(#cells)"><g class="part p-time"><rect x="0" y="0" width="96" height="12"/></g><g class="part p-ids"><rect x="96" y="0" width="348" height="12"/><rect x="0" y="12" width="12" height="12"/></g><g class="part p-post"><rect x="12" y="12" width="96" height="12"/></g><g class="part p-code"><rect x="108" y="12" width="336" height="12"/><rect x="0" y="24" width="444" height="12"/><rect x="0" y="36" width="444" height="12"/><rect x="0" y="48" width="48" height="12"/></g><g class="part p-int8"><rect x="48" y="48" width="396" height="12"/><rect x="0" y="60" width="444" height="12"/><rect x="0" y="72" width="444" height="12"/><rect x="0" y="84" width="444" height="12"/><rect x="0" y="96" width="444" height="12"/><rect x="0" y="108" width="444" height="12"/><rect x="0" y="120" width="444" height="12"/><rect x="0" y="132" width="444" height="12"/><rect x="0" y="144" width="444" height="12"/><rect x="0" y="156" width="444" height="12"/><rect x="0" y="168" width="444" height="12"/><rect x="0" y="180" width="444" height="12"/><rect x="0" y="192" width="444" height="12"/><rect x="0" y="204" width="444" height="12"/><rect x="0" y="216" width="444" height="12"/><rect x="0" y="228" width="444" height="12"/><rect x="0" y="240" width="444" height="12"/><rect x="0" y="252" width="444" height="12"/><rect x="0" y="264" width="444" height="12"/><rect x="0" y="276" width="444" height="12"/><rect x="0" y="288" width="444" height="12"/></g></g>
-            </svg>
-            <ul class="byte-key">
-              <li class="k-time"><span>Time column</span><span class="measure">8<small>B</small></span></li>
-              <li class="k-ids"><span>Id, id hash, bloom</span><span class="measure">30<small>B</small></span></li>
-              <li class="k-post"><span>Posting lists</span><span class="measure">8<small>B</small></span></li>
-              <li class="k-code"><span>1-bit code, IVF</span><span class="measure">106<small>B</small></span></li>
-              <li class="k-int8"><span>int8 vector</span><span class="measure">773<small>B</small></span></li>
-            </ul>
-          </div>
-        </div>
-        <ol class="steps">
-          <li class="step" data-step="1">
-            <h3>Skip by time</h3>
-            <p>Segments are bucketed by day, so a time filter drops whole segments unread.</p>
+
+      <div class="grid-12">
+        <ol class="query-steps col-left" id="query-steps">
+          <li class="query-step" data-step="1" tabindex="0">
+            <div class="step-top">
+              <h3>1. Skip by time</h3>
+              <span class="step-size">8 B / row</span>
+            </div>
+            <p>Segments are bucketed by day. A time filter drops whole segments unread and checks the 8-byte time column on boundary days.</p>
           </li>
-          <li class="step" data-step="2">
-            <h3>Turn the filter into a bitset</h3>
-            <p>Posting lists become a bitset of matching rows, with MongoDB’s multikey rules.</p>
+          <li class="query-step" data-step="2" tabindex="0">
+            <div class="step-top">
+              <h3>2. Turn the filter into a bitset</h3>
+              <span class="step-size">8 B / row</span>
+            </div>
+            <p>Posting lists per filter value become a bitset of matching rows, following MongoDB's multikey rules.</p>
           </li>
-          <li class="step" data-step="3">
-            <h3>Score 1-bit codes</h3>
-            <p>Every matching row for a narrow filter; the nearest IVF lists for a broad one.</p>
+          <li class="query-step" data-step="3" tabindex="0">
+            <div class="step-top">
+              <h3>3. Score 1-bit codes</h3>
+              <span class="step-size">106 B / row</span>
+            </div>
+            <p>Scores every matching row for a narrow filter, or the nearest IVF lists for a broad one, using integer scans on 96-byte RaBitQ codes.</p>
           </li>
-          <li class="step" data-step="4">
-            <h3>Rescore with int8</h3>
-            <p>Only the top candidates read their int8 vectors. MongoDB fetches the documents.</p>
+          <li class="query-step" data-step="4" tabindex="0">
+            <div class="step-top">
+              <h3>4. Rescore with int8</h3>
+              <span class="step-size">773 B (top ~1,000)</span>
+            </div>
+            <p>Only the top candidates (1,000-row rescore floor) read their residual int8 vectors. MongoDB fetches the documents by <code>_id</code>.</p>
           </li>
         </ol>
+
+        <div class="byte-panel col-right" id="byte-card" data-step="0">
+          <div class="byte-panel-head">
+            <span>1 square = 1 byte (925 B total)</span>
+            <strong id="byte-io-badge">All columns</strong>
+          </div>
+
+          <div class="byte-body">
+            <svg class="byte-map" viewBox="0 0 444 300" role="img" aria-label="The 925 bytes of one vector on disk, one square per byte, grouped by column">
+              <defs>
+                <pattern id="byte-cell" width="12" height="12" patternUnits="userSpaceOnUse">
+                  <rect width="10" height="10" fill="#fff"/>
+                </pattern>
+                <mask id="byte-cells" style="mask-type: alpha">
+                  <rect width="444" height="300" fill="url(#byte-cell)"/>
+                </mask>
+              </defs>
+              <g mask="url(#byte-cells)">
+                <g class="part p-time" data-part="1">
+                  <rect x="0" y="0" width="96" height="12"/>
+                </g>
+                <g class="part p-ids" data-part="ids">
+                  <rect x="96" y="0" width="348" height="12"/>
+                  <rect x="0" y="12" width="12" height="12"/>
+                </g>
+                <g class="part p-post" data-part="2">
+                  <rect x="12" y="12" width="96" height="12"/>
+                </g>
+                <g class="part p-code" data-part="3">
+                  <rect x="108" y="12" width="336" height="12"/>
+                  <rect x="0" y="24" width="444" height="12"/>
+                  <rect x="0" y="36" width="444" height="12"/>
+                  <rect x="0" y="48" width="48" height="12"/>
+                </g>
+                <g class="part p-int8" data-part="4">
+                  <rect x="48" y="48" width="396" height="12"/>
+                  <rect x="0" y="60" width="444" height="240"/>
+                </g>
+              </g>
+            </svg>
+
+            <ul class="byte-legend" aria-label="Bytes per vector">
+              <li data-part="1">
+                <button type="button" data-select-step="1">
+                  <span class="leg-name"><i class="leg-dot leg-time" aria-hidden="true"></i>Time column</span>
+                  <span class="leg-size tabular">8 B</span>
+                </button>
+              </li>
+              <li data-part="ids">
+                <button type="button" data-select-step="ids">
+                  <span class="leg-name"><i class="leg-dot leg-ids" aria-hidden="true"></i>Id, id hash, bloom</span>
+                  <span class="leg-size tabular">30 B</span>
+                </button>
+              </li>
+              <li data-part="2">
+                <button type="button" data-select-step="2">
+                  <span class="leg-name"><i class="leg-dot leg-post" aria-hidden="true"></i>Posting lists</span>
+                  <span class="leg-size tabular">8 B</span>
+                </button>
+              </li>
+              <li data-part="3">
+                <button type="button" data-select-step="3">
+                  <span class="leg-name"><i class="leg-dot leg-code" aria-hidden="true"></i>1-bit code, IVF</span>
+                  <span class="leg-size tabular">106 B</span>
+                </button>
+              </li>
+              <li data-part="4">
+                <button type="button" data-select-step="4">
+                  <span class="leg-name"><i class="leg-dot leg-int8" aria-hidden="true"></i>int8 vector</span>
+                  <span class="leg-size tabular">773 B</span>
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <p class="byte-caption" id="byte-caption">
+            Select a step or column to isolate what is read. 773 of the 925 bytes are int8 vectors used only for rescoring.
+          </p>
+        </div>
       </div>
     </div>
   </section>
 
-  <section class="section band" id="numbers" aria-labelledby="numbers-title">
-    <div class="container">
-      <div class="head-split reveal">
-        <h2 id="numbers-title">1 billion vectors on one desktop</h2>
-        <p class="lead">DataComp CLIP image vectors, on 24 cores, 64 GB of RAM and one NVMe drive.</p>
+  <section class="section section--tinted" id="numbers" aria-labelledby="numbers-title">
+    <div class="wrap">
+      <div class="grid-12 section-head">
+        <h2 class="col-left" id="numbers-title">1 billion vectors on one desktop</h2>
+        <p class="section-lead col-right">
+          DataComp CLIP ViT-L/14 image vectors (768-d). Recall is against exact float32 search over every row matching the filter.
+        </p>
       </div>
-      <div class="run reveal">
-        <dl class="figures figures--run">
-          <div><dt>On disk, 14× the RAM</dt><dd class="measure">932<small>GB</small></dd></div>
-          <div><dt>Disk per vector</dt><dd class="measure">921<small>B</small></dd></div>
-          <div><dt>Compacting 4,144 segments into 100</dt><dd class="measure">5.7<small>h</small></dd></div>
+
+      <div class="bench-bar">
+        <div class="tabs" role="tablist" aria-label="Benchmark view">
+          <button type="button" role="tab" id="tab-1b" aria-controls="panel-1b" aria-selected="true">1 billion vectors</button>
+          <button type="button" role="tab" id="tab-100m" aria-controls="panel-100m" aria-selected="false">100 million vectors</button>
+          <button type="button" role="tab" id="tab-sync" aria-controls="panel-sync" aria-selected="false">Writes &amp; MongoDB sync</button>
+        </div>
+        <span class="bench-hw">24 cores · 64 GB RAM · 1 NVMe · .NET 10</span>
+      </div>
+
+      <div class="bench-panel" id="panel-1b" role="tabpanel" aria-labelledby="tab-1b">
+        <dl class="metrics-strip tabular">
+          <div>
+            <dt>On disk (14× the RAM)</dt>
+            <dd>931.6<small>GB</small></dd>
+          </div>
+          <div>
+            <dt>Disk per vector</dt>
+            <dd>921<small>B</small></dd>
+          </div>
+          <div>
+            <dt>Compacting 4,144 segments into 100</dt>
+            <dd>5.7<small>h</small></dd>
+          </div>
+          <div>
+            <dt>Drop 10 days (101.5M rows)</dt>
+            <dd>1.2<small>s</small></dd>
+          </div>
         </dl>
-        <table class="results results--run" role="table" aria-label="Recall and median latency at 1 billion vectors, by filter and query type">
-          <thead role="rowgroup">
-            <tr role="row"><th role="columnheader" scope="col" rowspan="2" class="corner">Filter</th><th role="columnheader" scope="colgroup" colspan="2" class="group group-start">Text-to-image <span class="by">search by caption</span></th><th role="columnheader" scope="colgroup" colspan="2" class="group group-start">Image-to-image <span class="by">search by image</span></th></tr>
-            <tr role="row"><th role="columnheader" scope="col" class="group-start">Recall@24</th><th role="columnheader" scope="col">p50</th><th role="columnheader" scope="col" class="group-start">Recall@24</th><th role="columnheader" scope="col">p50</th></tr>
-          </thead>
-          <tbody role="rowgroup">
-            <tr role="row"><th role="rowheader" scope="row">Tenant only</th><td role="cell" class="measure group-start">0.802</td><td role="cell" class="measure"><span class="ms">430</span><small>ms</small></td><td role="cell" class="measure group-start">0.861</td><td role="cell" class="measure"><span class="ms">446</span><small>ms</small></td></tr>
-            <tr role="row"><th role="rowheader" scope="row">+ busiest source</th><td role="cell" class="measure group-start">0.824</td><td role="cell" class="measure"><span class="ms">96</span><small>ms</small></td><td role="cell" class="measure group-start">0.950</td><td role="cell" class="measure"><span class="ms">252</span><small>ms</small></td></tr>
-            <tr role="row"><th role="rowheader" scope="row">+ mid source</th><td role="cell" class="measure group-start">0.966</td><td role="cell" class="measure"><span class="ms">106</span><small>ms</small></td><td role="cell" class="measure group-start">0.968</td><td role="cell" class="measure"><span class="ms">106</span><small>ms</small></td></tr>
-            <tr role="row"><th role="rowheader" scope="row">+ 2 tags</th><td role="cell" class="measure group-start">0.958</td><td role="cell" class="measure"><span class="ms">36</span><small>ms</small></td><td role="cell" class="measure group-start">0.966</td><td role="cell" class="measure"><span class="ms">37</span><small>ms</small></td></tr>
-            <tr role="row"><th role="rowheader" scope="row">+ tag OR, NOT</th><td role="cell" class="measure group-start">0.786</td><td role="cell" class="measure"><span class="ms">82</span><small>ms</small></td><td role="cell" class="measure group-start">0.943</td><td role="cell" class="measure"><span class="ms">111</span><small>ms</small></td></tr>
-            <tr role="row"><th role="rowheader" scope="row">+ last 20% of time</th><td role="cell" class="measure group-start">0.877</td><td role="cell" class="measure"><span class="ms">51</span><small>ms</small></td><td role="cell" class="measure group-start">0.902</td><td role="cell" class="measure"><span class="ms">44</span><small>ms</small></td></tr>
-            <tr role="row"><th role="rowheader" scope="row">+ mid source, 5% of time</th><td role="cell" class="measure group-start">0.962</td><td role="cell" class="measure"><span class="ms">34</span><small>ms</small></td><td role="cell" class="measure group-start">0.980</td><td role="cell" class="measure"><span class="ms">35</span><small>ms</small></td></tr>
-          </tbody>
-        </table>
-        <p class="run-note">Default settings, warm cache. Tenant-only p99 is over 5 s for both. <a href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/benchmarks/real-data.md#10b">Full report</a></p>
+
+        <div class="table-wrap">
+          <table class="data-table data-table--dual" aria-label="Recall and latency at 1 billion vectors">
+            <thead>
+              <tr>
+                <th rowspan="2">Filter</th>
+                <th colspan="3" class="col-group group-div">Text to image <small>by caption</small></th>
+                <th colspan="3" class="col-group group-div">Image to image <small>by image</small></th>
+              </tr>
+              <tr>
+                <th class="group-div">Recall@24</th>
+                <th>p50</th>
+                <th>p99</th>
+                <th class="group-div">Recall@24</th>
+                <th>p50</th>
+                <th>p99</th>
+              </tr>
+            </thead>
+            <tbody class="tabular">
+              <tr>
+                <th>Tenant only <span class="sel">100%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar recall-bar--low"><i style="--r:0.802"></i></span>0.802</span></td>
+                <td>430 ms</td>
+                <td class="dim">5.4 s</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.861"></i></span>0.861</span></td>
+                <td>446 ms</td>
+                <td class="dim">5.5 s</td>
+              </tr>
+              <tr>
+                <th>+ busiest source <span class="sel">2.95%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar recall-bar--low"><i style="--r:0.824"></i></span>0.824</span></td>
+                <td>96 ms</td>
+                <td class="dim">265 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.950"></i></span>0.950</span></td>
+                <td>252 ms</td>
+                <td class="dim">5.9 s</td>
+              </tr>
+              <tr>
+                <th>+ mid source <span class="sel">0.50%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.966"></i></span>0.966</span></td>
+                <td>106 ms</td>
+                <td class="dim">319 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.968"></i></span>0.968</span></td>
+                <td>106 ms</td>
+                <td class="dim">352 ms</td>
+              </tr>
+              <tr>
+                <th>+ 2 tags (AND) <span class="sel">0.010%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.958"></i></span>0.958</span></td>
+                <td>36 ms</td>
+                <td class="dim">208 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.966"></i></span>0.966</span></td>
+                <td>37 ms</td>
+                <td class="dim">239 ms</td>
+              </tr>
+              <tr>
+                <th>+ tag OR, NOT <span class="sel">1.26%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar recall-bar--low"><i style="--r:0.786"></i></span>0.786</span></td>
+                <td>82 ms</td>
+                <td class="dim">366 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.943"></i></span>0.943</span></td>
+                <td>111 ms</td>
+                <td class="dim">429 ms</td>
+              </tr>
+              <tr>
+                <th>+ last 20% of time <span class="sel">20%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.877"></i></span>0.877</span></td>
+                <td>51 ms</td>
+                <td class="dim">187 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.902"></i></span>0.902</span></td>
+                <td>44 ms</td>
+                <td class="dim">167 ms</td>
+              </tr>
+              <tr>
+                <th>+ mid source, 5% of time <span class="sel">0.025%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.962"></i></span>0.962</span></td>
+                <td>34 ms</td>
+                <td class="dim">62 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.980"></i></span>0.980</span></td>
+                <td>35 ms</td>
+                <td class="dim">93 ms</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="bench-foot">
+          <span>Default settings (<code>probeDistanceRatio</code> 0, <code>flatScanFraction</code> 0), warm cache. Compaction peaked at 12.0 GB private memory. Tenant-only p99 is over 5 s for both query types.</span>
+          <a class="link" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/benchmarks/real-data.md#10b">Full report</a>
+        </div>
       </div>
-      <div class="run-head reveal">
-        <h3>100 million vectors</h3>
-        <p>16 clients, all seven filters mixed, <code>probeDistanceRatio</code> 0.1.</p>
+
+      <div class="bench-panel" id="panel-100m" role="tabpanel" aria-labelledby="tab-100m" hidden>
+        <dl class="metrics-strip tabular">
+          <div>
+            <dt>16-client QPS (text / image)</dt>
+            <dd>70.9<small> / </small>80.6</dd>
+          </div>
+          <div>
+            <dt>On disk (101.5M rows)</dt>
+            <dd>94<small>GB</small></dd>
+          </div>
+          <div>
+            <dt>Compacting 506 segments into 100</dt>
+            <dd>29–34<small>min</small></dd>
+          </div>
+          <div>
+            <dt>Managed heap after compaction</dt>
+            <dd>0.73<small>GB</small></dd>
+          </div>
+        </dl>
+
+        <div class="ratio-row">
+          <span class="ratio-note" id="ratio-desc">Default <code>probeDistanceRatio</code> 0. Broad text-to-image filters lose recall because IVF centroids are trained on image vectors.</span>
+          <div class="ratio-switch" role="group" aria-label="probeDistanceRatio">
+            <button type="button" data-ratio="0" aria-pressed="true">ratio 0 (default)</button>
+            <button type="button" data-ratio="0.1" aria-pressed="false">ratio 0.1</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table data-table--dual" aria-label="Recall and latency at 100 million vectors">
+            <thead>
+              <tr>
+                <th rowspan="2">Filter</th>
+                <th colspan="3" class="col-group group-div">Text to image <small>by caption</small></th>
+                <th colspan="3" class="col-group group-div">Image to image <small>by image</small></th>
+              </tr>
+              <tr>
+                <th class="group-div">Recall@24</th>
+                <th>p50</th>
+                <th>p99</th>
+                <th class="group-div">Recall@24</th>
+                <th>p50</th>
+                <th>p99</th>
+              </tr>
+            </thead>
+            <tbody class="tabular" id="tbody-100m">
+              <tr>
+                <th>Tenant only <span class="sel">100%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar recall-bar--low"><i style="--r:0.733"></i></span>0.733</span></td>
+                <td>26.0 ms</td>
+                <td class="dim">33 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.895"></i></span>0.895</span></td>
+                <td>27.2 ms</td>
+                <td class="dim">63 ms</td>
+              </tr>
+              <tr>
+                <th>+ busiest source <span class="sel">2.9%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.952"></i></span>0.952</span></td>
+                <td>44.8 ms</td>
+                <td class="dim">86 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.952"></i></span>0.952</span></td>
+                <td>49.2 ms</td>
+                <td class="dim">111 ms</td>
+              </tr>
+              <tr>
+                <th>+ mid source <span class="sel">0.50%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.949"></i></span>0.949</span></td>
+                <td>16.7 ms</td>
+                <td class="dim">32 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.972"></i></span>0.972</span></td>
+                <td>18.0 ms</td>
+                <td class="dim">55 ms</td>
+              </tr>
+              <tr>
+                <th>+ 2 tags (AND) <span class="sel">0.010%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.949"></i></span>0.949</span></td>
+                <td>3.4 ms</td>
+                <td class="dim">19 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.962"></i></span>0.962</span></td>
+                <td>6.6 ms</td>
+                <td class="dim">46 ms</td>
+              </tr>
+              <tr>
+                <th>+ tag OR, NOT <span class="sel">1.3%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.956"></i></span>0.956</span></td>
+                <td>27.0 ms</td>
+                <td class="dim">44 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.964"></i></span>0.964</span></td>
+                <td>27.6 ms</td>
+                <td class="dim">64 ms</td>
+              </tr>
+              <tr>
+                <th>+ last 20% of time <span class="sel">20%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar recall-bar--low"><i style="--r:0.824"></i></span>0.824</span></td>
+                <td>11.3 ms</td>
+                <td class="dim">22 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.929"></i></span>0.929</span></td>
+                <td>11.2 ms</td>
+                <td class="dim">50 ms</td>
+              </tr>
+              <tr>
+                <th>+ mid source, 5% of time <span class="sel">0.025%</span></th>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.979"></i></span>0.979</span></td>
+                <td>4.0 ms</td>
+                <td class="dim">6 ms</td>
+                <td class="group-div"><span class="recall-cell"><span class="recall-bar"><i style="--r:0.992"></i></span>0.992</span></td>
+                <td>4.5 ms</td>
+                <td class="dim">7 ms</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="bench-foot">
+          <span>Limit 24, <code>numCandidates</code> 360 (1,000-row rescore floor), repeat pass, 925 B/vector. 16-client QPS is all seven filters mixed at <code>probeDistanceRatio</code> 0.1.</span>
+          <a class="link" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md#9-tune-it">Tuning options</a>
+        </div>
       </div>
-      <dl class="figures figures--100m reveal">
-        <div><dt>Text-to-image queries per second</dt><dd class="measure">70.9</dd></div>
-        <div><dt>Image-to-image queries per second</dt><dd class="measure">80.6</dd></div>
-        <div><dt>Compacting 506 segments into 100</dt><dd class="measure">29<small class="to"> to </small>34<small>min</small></dd></div>
-        <div><dt>Managed heap</dt><dd class="measure">0.73<small>GB</small></dd></div>
-      </dl>
+
+      <div class="bench-panel" id="panel-sync" role="tabpanel" aria-labelledby="tab-sync" hidden>
+        <dl class="metrics-strip tabular">
+          <div>
+            <dt>Single-writer inserts (768-d)</dt>
+            <dd>127–146<small>k/s</small></dd>
+          </div>
+          <div>
+            <dt>MongoDB commit to visible (p50)</dt>
+            <dd>2–5<small>ms</small></dd>
+          </div>
+          <div>
+            <dt>With w: "majority" (p50)</dt>
+            <dd>0.2–0.4<small>ms</small></dd>
+          </div>
+          <div>
+            <dt>Initial collection scan</dt>
+            <dd>40<small>k/s</small></dd>
+          </div>
+        </dl>
+
+        <div class="table-wrap">
+          <table class="data-table data-table--sync" aria-label="MongoDB 8.0 commit to searchable latency">
+            <thead>
+              <tr>
+                <th>MongoDB 8.0 scenario (768-d documents)</th>
+                <th class="group-div">p50</th>
+                <th>p99</th>
+                <th>max</th>
+              </tr>
+            </thead>
+            <tbody class="tabular">
+              <tr>
+                <th>1k writes/s</th>
+                <td class="group-div">2.1 ms</td>
+                <td>4.9 ms</td>
+                <td class="dim">38 ms</td>
+              </tr>
+              <tr>
+                <th>10k writes/s, ~10 searches/s</th>
+                <td class="group-div">4.7 ms</td>
+                <td>62 ms</td>
+                <td class="dim">221 ms</td>
+              </tr>
+              <tr>
+                <th>10k writes/s, no searches</th>
+                <td class="group-div">4.5 ms</td>
+                <td>34 ms</td>
+                <td class="dim">267 ms</td>
+              </tr>
+              <tr>
+                <th>1k writes/s during a compaction</th>
+                <td class="group-div">4.0 ms</td>
+                <td>13.4 ms</td>
+                <td class="dim">509 ms</td>
+              </tr>
+              <tr>
+                <th>1k writes/s, 91–100M rows in index</th>
+                <td class="group-div">2.9 ms</td>
+                <td>5.8 ms</td>
+                <td class="dim">37 ms</td>
+              </tr>
+              <tr>
+                <th>10k writes/s, 91M rows (280 segments)</th>
+                <td class="group-div">5.4 ms</td>
+                <td>50 ms</td>
+                <td class="dim">335 ms</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="bench-foot">
+          <span>If a writer outruns background sealing, an insert can wait (up to 1–2 s at 100M, 13.8 s at 1B). Oplog rollover triggers an automatic resync.</span>
+          <a class="link" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/benchmarks/real-data.md#mongodb-sync-write-to-searchable">Sync report</a>
+        </div>
+      </div>
     </div>
   </section>
 
   <section class="section" id="mongo" aria-labelledby="mongo-title">
-    <div class="container">
-      <div class="head-split reveal">
-        <h2 id="mongo-title">Alongside MongoDB</h2>
-        <p class="lead">MongoDB stays the record; the index can be dropped and rebuilt.</p>
+    <div class="wrap">
+      <div class="grid-12 section-head">
+        <h2 class="col-left" id="mongo-title">Alongside MongoDB</h2>
+        <p class="section-lead col-right">
+          MongoDB stays the system of record. Madelene is a derived index you can drop and rebuild at any time.
+        </p>
       </div>
-      <div class="bento reveal">
-        <div class="tile tile--code">
+
+      <ol class="pipeline-strip" aria-label="Write and query path">
+        <li>
+          <h3>Change stream</h3>
+          <p>Initial scan backfills the collection; the change stream tails writes with resume-token checkpoints.</p>
+        </li>
+        <li>
+          <h3>Write buffer</h3>
+          <p>Incoming writes land in an in-memory buffer that is searched with exact scoring.</p>
+        </li>
+        <li>
+          <h3>Sealed segments</h3>
+          <p>The buffer seals into immutable NVMe segments, then background compaction merges them by day.</p>
+        </li>
+        <li>
           <h3>Pipeline rewrite</h3>
-<pre class="code" tabindex="0" aria-label="C# example: rewrite a pipeline, fall back on unsupported filters"><code><span class="c-t">try</span>
+          <p>Replaces the first <code>$vectorSearch</code> stage with a <code>$match</code> on ids; MongoDB runs the rest.</p>
+        </li>
+      </ol>
+
+      <div class="grid-12">
+        <dl class="notes-list col-left">
+          <div>
+            <dt>One stage replaced</dt>
+            <dd>The leading <code>$vectorSearch</code> stage becomes a <code>$match</code> on matched <code>_id</code>s. Projections, lookups, and sorts run unchanged on MongoDB.</dd>
+          </div>
+          <div>
+            <dt>Unsupported filters fall back</dt>
+            <dd>Queries using <code>$exists</code>, null equality, regex, or <code>euclidean</code> throw <code>FilterNotSupportedException</code> so callers can send the original pipeline to MongoDB.</dd>
+          </div>
+          <div>
+            <dt>Embedded, no separate service</dt>
+            <dd><code>Madelene.Core</code> has no dependencies and runs in-process. Correctness is checked by unit tests, a property test of the filter engine, a MongoDB integration test, and <code>Madelene.CrashTest</code>.</dd>
+          </div>
+        </dl>
+
+        <div class="code-panel col-right">
+          <div class="code-head">
+            <div class="code-tabs" role="tablist" aria-label="Code example">
+              <button class="code-tab" type="button" role="tab" data-code="rewrite" aria-selected="true">Pipeline rewrite</button>
+              <button class="code-tab" type="button" role="tab" data-code="sync" aria-selected="false">Change-stream sync</button>
+              <button class="code-tab" type="button" role="tab" data-code="embedded" aria-selected="false">Embedded</button>
+            </div>
+            <button class="copy-btn" type="button" id="code-copy-btn">Copy</button>
+          </div>
+<pre class="code-pre" id="code-block" tabindex="0"><code><span class="tok-kw">try</span>
 {
-  <span class="c-t">var</span> rewritten = MongoVectorSearch
-    .RewritePipeline(
-      engine, pipeline, <span class="c-t">out</span> _);
-  <span class="c-t">var</span> docs = <span class="c-t">await</span> items
-    .Aggregate&lt;BsonDocument&gt;(rewritten)
-    .ToListAsync();
+    <span class="tok-kw">var</span> rewritten = <span class="tok-typ">MongoVectorSearch</span>.RewritePipeline(
+        engine, pipeline, <span class="tok-kw">out var</span> stats);
+
+    <span class="tok-kw">var</span> docs = <span class="tok-kw">await</span> collection
+        .Aggregate&lt;<span class="tok-typ">BsonDocument</span>&gt;(rewritten)
+        .ToListAsync(ct);
 }
-<span class="c-t">catch</span> (FilterNotSupportedException)
+<span class="tok-kw">catch</span> (<span class="tok-typ">FilterNotSupportedException</span>)
 {
-<span class="c-c">  // fall back to MongoDB</span>
+    <span class="tok-com">// run the original pipeline on MongoDB</span>
+    <span class="tok-kw">var</span> docs = <span class="tok-kw">await</span> collection
+        .Aggregate&lt;<span class="tok-typ">BsonDocument</span>&gt;(pipeline)
+        .ToListAsync(ct);
 }</code></pre>
         </div>
-        <div class="tile">
-          <h3>One stage replaced</h3>
-          <p>The first stage becomes a <code>$match</code> on ids; the rest runs unchanged.</p>
-        </div>
-        <div class="tile">
-          <h3>Unsupported filters fall back</h3>
-          <p>They throw, and the original pipeline runs on MongoDB.</p>
-        </div>
-        <div class="tile tile--flow">
-          <h3>Write path</h3>
-          <ol class="flow">
-            <li><span>Change stream</span></li>
-            <li><span>Write buffer</span></li>
-            <li><span>Sealed segments</span></li>
-            <li><span>Compacted by day</span></li>
-          </ol>
-        </div>
       </div>
     </div>
   </section>
 
-  <section class="section" id="surface" aria-labelledby="surface-title">
-    <div class="container surface reveal">
-      <h2 id="surface-title">The <code>$vectorSearch</code> it answers</h2>
-      <dl class="rows">
-        <div><dt>Filter operators</dt><dd><code>$and</code> <code>$or</code> <code>$nor</code> <code>$not</code> <code>$eq</code> <code>$ne</code> <code>$in</code> <code>$nin</code> <code>$gt</code> <code>$gte</code> <code>$lt</code> <code>$lte</code></dd></div>
-                <div><dt>Scores</dt><dd>Cosine or dot product, scored as in MongoDB.</dd></div>
-        <div><dt>Runs on</dt><dd>.NET 10 and NVMe; sync needs a replica set.</dd></div>
+  <section class="section section--tinted" id="surface" aria-labelledby="surface-title">
+    <div class="wrap grid-12">
+      <h2 class="col-left surface-title" id="surface-title">The <code>$vectorSearch</code> it answers</h2>
+      <dl class="spec-list col-right">
+        <div>
+          <dt>Filter operators</dt>
+          <dd class="ops">
+            <code>$and</code> <code>$or</code> <code>$nor</code> <code>$not</code>
+            <code>$eq</code> <code>$ne</code> <code>$in</code> <code>$nin</code>
+            <code>$gt</code> <code>$gte</code> <code>$lt</code> <code>$lte</code>
+          </dd>
+        </div>
+        <div>
+          <dt>Stage fields</dt>
+          <dd class="ops">
+            <code>index</code> <code>path</code> <code>queryVector</code> <code>limit</code>
+            <code>numCandidates ≤ 10,000</code> <code>exact</code> <code>filter</code>
+          </dd>
+        </div>
+        <div>
+          <dt>Value types</dt>
+          <dd>String, number (any width, compared by value), boolean, ObjectId, date, UUID, and arrays under MongoDB multikey rules. <code>queryVector</code> accepts JSON arrays or BSON vectors.</dd>
+        </div>
+        <div>
+          <dt>Scores</dt>
+          <dd><code>cosine</code> or <code>dotProduct</code>, returned as <code>(1 + similarity) / 2</code> to match MongoDB.</dd>
+        </div>
+        <div>
+          <dt>Requirements</dt>
+          <dd>.NET 10 and NVMe storage. Change-stream sync requires a MongoDB replica set.</dd>
+        </div>
       </dl>
-    </div>
-  </section>
-
-  <section class="section close" aria-labelledby="close-title">
-    <div class="container close-grid reveal">
-      <div>
-        <h2 id="close-title">Measure it with your own vectors</h2>
-        <p class="lead">Recall depends on your data. Text-to-image is the harder case.</p>
-        <div class="actions">
-          <a class="btn btn--primary" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md">Read the guide</a>
-          <a class="btn btn--quiet" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md#14-known-gaps">Known gaps</a>
-        </div>
-      </div>
-<pre class="code well ticks" tabindex="0" aria-label="Benchmark command"><code>dotnet run -c Release \
-  --project tools/Madelene.Bench -- \
-  --vectors data.npy \
-  --query-vectors queries.npy \
-  --rows 5000000</code></pre>
     </div>
   </section>
 </main>
 
-<footer class="footer">
-  <div class="container">
-    <p class="mast">Madelene</p>
-    <div class="footer-row">
-      <ul class="footer-links">
-        <li><a href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md">Guide</a></li>
-        <li><a href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
-        <li><a href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/benchmarks/README.md">Benchmarks</a></li>
-        <li><a href="https://github.com/JohnsonCSKoo/madelene/blob/main/CHANGELOG.md">Changelog</a></li>
-        <li><a href="https://github.com/JohnsonCSKoo/madelene">Source</a></li>
-      </ul>
-      <p class="legal">Apache-2.0</p>
+<footer class="closing" id="benchmark" aria-labelledby="close-title">
+  <div class="wrap">
+    <div class="grid-12">
+      <div class="close-copy col-left">
+        <h2 id="close-title">Measure it with your own vectors</h2>
+        <p>
+          Recall depends on your vectors and filters. Text-to-image is the harder case.
+          Run <code>Madelene.Bench</code> on your own <code>.npy</code> files before picking settings.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn--primary" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md">Read the guide</a>
+          <a class="btn" href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md#14-known-gaps">Known gaps</a>
+        </div>
+      </div>
+
+      <div class="code-panel col-right">
+        <div class="code-head">
+          <div class="code-tabs" role="tablist" aria-label="Benchmark command">
+            <button class="code-tab" type="button" role="tab" data-bench-cmd="npy" aria-selected="true">Your .npy files</button>
+            <button class="code-tab" type="button" role="tab" data-bench-cmd="synth" aria-selected="false">1M synthetic</button>
+            <button class="code-tab" type="button" role="tab" data-bench-cmd="real" aria-selected="false">DataComp 100M</button>
+          </div>
+          <button class="copy-btn" type="button" id="bench-copy-btn">Copy</button>
+        </div>
+<pre class="code-pre" id="bench-cmd-block" tabindex="0"><code>dotnet run -c Release --project tools/Madelene.Bench -- \
+  --vectors data.npy \
+  --query-vectors queries.npy \
+  --rows 5000000</code></pre>
+      </div>
+    </div>
+
+    <div class="footer-dir">
+      <div class="footer-row">
+        <a class="brand" href="#top">
+          <img src="assets/icon.svg" alt="" width="20" height="20">
+          <span>Madelene</span>
+        </a>
+        <ul class="footer-links">
+          <li><a href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/GUIDE.md">Guide</a></li>
+          <li><a href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md">Architecture</a></li>
+          <li><a href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/benchmarks/README.md">Benchmarks</a></li>
+          <li><a href="https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md#14-known-gaps">Known gaps</a></li>
+          <li><a href="https://github.com/JohnsonCSKoo/madelene/blob/main/CHANGELOG.md">Changelog</a></li>
+          <li><a href="https://github.com/JohnsonCSKoo/madelene">Source</a></li>
+        </ul>
+      </div>
+      <div class="footer-note">
+        <span>Beta 0.3. Indexes built with 0.2 have to be rebuilt.</span>
+        <a class="link" href="https://github.com/JohnsonCSKoo/madelene/blob/main/LICENSE">Apache-2.0</a>
+      </div>
     </div>
   </div>
 </footer>
 
-<script>
-(() => {
-  document.documentElement.classList.add('js');
-  document.querySelectorAll('.days i').forEach((c, i) => c.style.setProperty('--d', i));
-  const reveals = document.querySelectorAll('.reveal');
-  if ('IntersectionObserver' in window) {
-    const ro = new IntersectionObserver((entries) => {
-      for (const e of entries) if (e.isIntersecting) { e.target.classList.add('in'); ro.unobserve(e.target); }
-    }, { rootMargin: '0px 0px -12% 0px' });
-    reveals.forEach((r) => ro.observe(r));
-  } else reveals.forEach((r) => r.classList.add('in'));
-  const root = document.documentElement;
-  const toggle = document.querySelector('.theme-toggle');
-  const sys = matchMedia('(prefers-color-scheme: light)');
-  const current = () => root.dataset.theme || (sys.matches ? 'light' : 'dark');
-  const label = () => toggle.setAttribute('aria-label', current() === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
-  toggle.hidden = false;
-  label();
-  sys.addEventListener('change', label);
-  toggle.addEventListener('click', () => {
-    const next = current() === 'dark' ? 'light' : 'dark';
-    root.dataset.theme = next;
-    try { localStorage.setItem('theme', next); } catch (e) {}
-    label();
-  });
-  const bytes = document.querySelector('.bytes');
-  const steps = document.querySelectorAll('.step');
-  if (!bytes || !('IntersectionObserver' in window)) return;
-  const io = new IntersectionObserver((entries) => {
-    for (const e of entries) if (e.isIntersecting) bytes.dataset.step = e.target.dataset.step;
-  }, { rootMargin: '-45% 0px -45% 0px' });
-  steps.forEach((s) => io.observe(s));
-})();
-</script>
+<script src="assets/site.js" defer></script>
 </body>
 </html>
