@@ -89,14 +89,72 @@ catch (FilterNotSupportedException)
 * Anything else (`$exists`, null equality, regex, `euclidean`, …) throws `FilterNotSupportedException`,
   so callers can fall back to MongoDB.
 
-## How it works (one paragraph)
+## How it works
 
-Writes land in an in-memory buffer that is searched exactly. The buffer is sealed into immutable,
-time-bucketed segments on disk, with 1-bit RaBitQ-style codes (96 B/vector at 768-d) for fast scoring, int8
-vectors (768 B) for rescoring, posting lists per filter value, a time column, and an IVF layer once a segment is
-large. A query prunes segments by time, turns the filter into a row bitset, scores codes (all matching rows when
-the filter is narrow, the nearest IVF lists otherwise), rescores the best candidates with int8 vectors and
-returns MongoDB-normalized scores. Nothing per-vector has to stay in RAM. Details:
+Madelene runs inside your application's process, alongside MongoDB. Writes go to MongoDB and reach the index through
+the change stream. Queries return matching `_id`s and scores, and MongoDB supplies the documents.
+
+```mermaid
+flowchart LR
+    App["Application"]
+    Mongo[("MongoDB<br/>system of record")]
+
+    subgraph Madelene["Madelene"]
+        Sync["Change stream sync"]
+        Rewrite["Pipeline rewrite"]
+        Core["Search engine"]
+    end
+
+    Disk[("Index on NVMe")]
+
+    App <-->|"writes, matched documents"| Mongo
+    Mongo -->|"changes"| Sync
+    Sync --> Core
+    App <-->|"query, _ids and scores"| Rewrite
+    Rewrite <--> Core
+    Core <--> Disk
+```
+
+Writes go into an in-memory buffer that is searched exactly and sealed into immutable, time-bucketed segments on
+disk, which compaction later merges.
+
+```mermaid
+flowchart LR
+    Writes["Upserts & deletes"]
+    Buffer["In-memory buffer"]
+    Seal["Seal<br/>group by time bucket"]
+    Segments[("Immutable segments<br/>on disk")]
+    Compact["Compaction<br/>merge & drop deletes"]
+
+    Writes -->|"append"| Buffer
+    Writes -->|"tombstone<br/>old copy"| Segments
+    Buffer -->|"when full<br/>or flushed"| Seal
+    Seal --> Segments
+    Segments -->|"many in bucket<br/>or many deletes"| Compact
+    Compact -->|"replace"| Segments
+```
+
+Each segment stores 1-bit RaBitQ-style codes (96 B/vector at 768-d) for fast scoring, int8 vectors (768 B) for
+rescoring, posting lists per filter value, a time column, and an IVF layer once the segment is large. Nothing
+per-vector has to stay in RAM.
+
+A query runs against a consistent snapshot of the segments and the in-memory buffer, returning MongoDB-normalized
+scores.
+
+```mermaid
+flowchart LR
+    Prune["Prune segments<br/>by time range"]
+    Filter["Filter to row bitset<br/>minus tombstones"]
+    Scan["Scan 1-bit codes<br/>all matches or IVF"]
+    Rescore["Rescore candidates<br/>with int8 vectors"]
+    Merge["Merge with buffer"]
+    Top["Top results"]
+
+    Prune --> Filter --> Scan --> Rescore --> Merge --> Top
+```
+
+On the scan step, all matching rows are scored when the filter is narrow, and the nearest IVF lists otherwise. The
+in-memory buffer is searched exactly and wins if an id appears in both. Details:
 [docs/ARCHITECTURE.md](https://github.com/JohnsonCSKoo/madelene/blob/main/docs/ARCHITECTURE.md).
 
 ## Projects
