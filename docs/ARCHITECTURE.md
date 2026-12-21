@@ -1,6 +1,7 @@
 # Madelene architecture
 
-Status: beta (0.3). This document describes what is implemented, why, and what isn't done yet. For how to
+Status: beta (0.3.0-beta.1 is the released version; `main` has unreleased planner changes towards 0.4.0-beta).
+This document describes what is implemented, why, and what isn't done yet. For how to
 use it, read [GUIDE.md](GUIDE.md). For what changed between versions, read [CHANGELOG.md](../CHANGELOG.md).
 
 ## Contents
@@ -187,7 +188,11 @@ compactions never change its answer midway.
      segment, in parallel), each segment's lists are sorted best first, and a heap merges them across segments.
      Lists are taken best first until they hold `probeCandidateFactor × pool` matching rows (exact counts from
      the row bitset) and at least the floor of `probeFraction × IVF lists ÷ √(effective segments)` lists, where
-     effective segments = IVF rows ÷ `probeSegmentRows` (10M), between 1 and the IVF segment count.
+     effective segments = IVF rows ÷ `probeSegmentRows` (10M), between 1 and the IVF segment count. If
+     `probeDistanceRatio` > 0, the floor is raised per query to the count of lists nearly as close as the nearest
+     centroid (capped at `maxProbeFraction` in the same units). If `filteredProbeBoost` > 1 and the filter
+     matches a fraction `s` of the IVF segments' rows (`0 < s < 1`), the floor is then multiplied by
+     `min(1 / s, filteredProbeBoost)`.
 6. **Scan codes** for the chosen rows in parallel across cores, keeping the best `pool` estimates.
 7. **Rescore** the pool with int8 vectors.
 8. **Merge** with an exact scan of the in-memory write buffer and of buffers waiting to be sealed, drop
@@ -205,8 +210,12 @@ Up to 0.3.0 the floor was `probeFraction × mean lists per segment × √segment
 so that floor is a constant number of lists for a given index size, and the rows it covers shrink as the same
 rows are split into more, smaller segments: 100M rows in 100 segments of 1M scanned a third of the rows that 10
 segments of 10M did, and text→image recall@24 fell from 0.900 to 0.733. `probeSegmentRows` counts small segments
-as if merged to 10M rows, so the floor covers the same rows whatever compaction left.
-The 100M measurements before and after the change are in [Performance](#12-performance).
+as if merged to 10M rows, so the floor covers the same rows whatever compaction left. `filteredProbeBoost`
+(default 1, off) raises the floor further for selective filters on IVF segments without scoring more rows than
+an unfiltered query at the floor. Latency and throughput with `probeSegmentRows`, the 10M-row unchanged check on
+real data, and the interaction of both options have not been measured on real data yet.
+The 100M measurements before and after the change are in [Performance](#12-performance) and
+[benchmarks/real-data.md](benchmarks/real-data.md#round-4-unreleased-towards-040-beta).
 
 ### Filter support
 
@@ -444,16 +453,27 @@ operator), BM25 full-text search and hybrid rank fusion; its measurements are in
   spreads the checks across cores, and inserts known to be new (`Insert`) skip them. Possible next steps: a per-bucket id range filter, or coupling
   checkpoints to seals so change-stream inserts can always use `Insert`.
 * IVF centroids are trained on the stored vectors. Queries from another modality (CLIP text against image
-  vectors) find fewer of their neighbours in the nearest lists: 0.733 unfiltered recall@24 at 100M, against 0.895 for
-  image queries. `probeDistanceRatio` 0.1 raises it to 0.886 but is off by default, because at 1B it takes the p50
-  from 0.43 s to about 1.2 s. Training on a mix of stored and query vectors is a possible next step.
+  vectors) find fewer of their neighbours in the nearest lists: at 100M with the 0.3.0 floor, unfiltered
+  text→image recall@24 was 0.733 in 100 × 1M-row segments (0.854 with `probeSegmentRows` 10M, recall-only check)
+  and 0.900 in 10 × 10M-row segments, against 0.888–0.895 for image queries. `probeDistanceRatio` 0.1 raises it
+  (0.886 in 100 × 1M segments; 0.952 vs 0.909 on the 300-query subset in 10 × 10M with boost 4) but is off by
+  default, because at 1B it takes the p50 from 0.43 s to about 1.2 s. Training on a mix of stored and query
+  vectors is a possible next step.
 * On segments over 2M rows, a filter that matches more than `exactScanThreshold` rows goes through IVF and loses
-  recall the same way (0.824 for a 2.95 % filter at 1B with text queries). `flatScanFraction` fixes it only when the
-  codes fit in RAM.
-* A writer that outruns sealing waits when `maxPendingSeals` buffers are pending: 2.2 s at worst at 100M, 13.8 s in
-  the 1B ingest (see [Insert stalls vs buffer memory](GUIDE.md#insert-stalls-vs-buffer-memory)). There is no upper bound.
+  recall the same way: at 100M in 10 × 10M-row segments, text→image scores 0.890 (busiest source) and 0.875
+  (OR + NOT); `filteredProbeBoost` 4 (off by default) raises them to 0.947 and 0.942 for about 2–5 ms more p50.
+  At 1B, busiest source scored 0.824 with boost 1; boost 4 has not been measured at 1B yet. `flatScanFraction`
+  fixes it only when the codes fit in RAM.
+* `ivfMinRows` cliff: a segment even slightly below `ivfMinRows` (1,000,000) gets no IVF layer and is scanned
+  whole on every broad query. In the 100M 100-segment build, 99 segments had IVF and 1 stayed flat, adding ~1M
+  rows scored per tenant-only query (about 40 % of the 2.47M total under the 0.3.0 floor).
+* A writer that outruns sealing waits when `maxPendingSeals` buffers are pending: 2.2 s at worst at 100M
+  (6.5 s in the round-4 100-segment build), 13.8 s in the round-3 1B ingest (7.3 s in the round-4 rebuild,
+  49 inserts ≥ 1 s while sharing the machine with the download). There is no upper bound.
 * At 1B on 64 GB of RAM, unfiltered queries have a p99 of 5 s or more, and throughput at the default
-  `probeDistanceRatio` has not been measured.
+  `probeDistanceRatio` has not been measured. Query passes on the round-4 1B rebuild, latency and throughput of
+  `probeSegmentRows` on 1M-row segments, the 10M-row unchanged check, and `probeSegmentRows` combined with
+  `filteredProbeBoost` have not been measured yet.
 * Compaction rewrites a whole bucket when updates touch it. With updates spread over every day (vectors or
   tags changed in place), every bucket is rewritten daily. Local list splits (as in SPFresh) would cut that.
 * Merges copy the int8 vectors unchanged, but the 1-bit codes and the IVF clustering are rebuilt from decoded int8

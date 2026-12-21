@@ -1,8 +1,66 @@
 # Changelog
 
 What changed in each version, why, and what was measured. Benchmarks are on
-synthetic CLIP-like data on one 24-core desktop with 64 GB RAM and NVMe unless noted (the two latest entries use
+synthetic CLIP-like data on one 24-core desktop with 64 GB RAM and NVMe unless noted (the three latest entries use
 real embeddings). Reports are in `bench-results/` and [docs/benchmarks/](docs/benchmarks/README.md).
+
+## Unreleased (towards 0.4.0-beta)
+
+`0.3.0-beta.1` is still the released version. `main` has two planner options and a benchmark-tool fix on top of
+it, plus a fourth round of real-data runs (100M in 10 vs 100 segments, filtered probing, and a 1B rebuild).
+This work is not released and is not fully benchmarked yet.
+
+Before you upgrade:
+
+* **Default probe floor changed (`probeSegmentRows`, default 10,000,000).** Indexes created with `0.3.0-beta.1`
+  have no `probeSegmentRows` key in `index.json`, so they pick up the new default when opened — no rebuild needed.
+  Indexes with IVF segments smaller than 10M rows now probe more lists on broad queries (higher recall, more rows
+  scored). Set `"probeSegmentRows": 0` in `index.json` (while the index is closed) to keep the `0.3.0-beta.1`
+  floor. Segments of 10M rows or more are unchanged by construction, though that check has not been run on real
+  data yet.
+* **`filteredProbeBoost` defaults to 1 (off).** It does not change existing behavior unless you raise it.
+
+Changes:
+
+* **Segment-size-independent probe floor (`probeSegmentRows`, default 10,000,000; 0 = old floor).** The IVF list
+  floor is now `probeFraction × IVF lists ÷ √(effective segments)`, where effective segments is `IVF rows ÷
+  probeSegmentRows`, clamped to `[1, IVF segments]`. Previously it was `probeFraction × mean lists per segment ×
+  √segments`, which covered a share of the rows that fell as `1/√segments`.
+* **Selectivity-scaled filtered probing (`filteredProbeBoost`, default 1).** When a filter matches a fraction `s`
+  of the rows in the searched IVF segments, the list floor (after `probeDistanceRatio`) is multiplied by
+  `min(1 / s, filteredProbeBoost)`. Intended for cross-modal queries (text→image) on segments large enough that
+  filtered queries go through IVF.
+* **Benchmark `--reuse` / `--resume-compaction` guard.** Both `RealDataBench` and `StreamingBench` now throw with
+  the reason when an existing index cannot be reused, instead of falling through to the fresh-build path and
+  dropping it.
+
+What was measured (raw reports in `bench-results/real-data/0.4.0-dev/`; see
+[docs/benchmarks/real-data.md](docs/benchmarks/real-data.md#round-4-unreleased-towards-040-beta)):
+
+* **100M, 10 × 10M-row segments vs 100 × 1M-row segments** (old probe floor, `scanQueryBits` 6, boost 1,
+  `probeDistanceRatio` 0, text→image repeat pass): tenant only 0.900 / 17.8 ms vs 0.733 / 28.4 ms; last 20 % of
+  time 0.943 / 19.9 ms vs 0.824 / 15.0 ms; mixed-filter load 48.3 / 128.2 vs 26.8 / 76.5 QPS at 1 / 16 clients.
+  Compaction took 38.9 vs 33.7 min, peak private memory 8.5 vs 5.3 GB, GC pause 7.9 vs 21.4 s, stalls 1 vs 9.
+* **`filteredProbeBoost` on 100M in 10 × 10M-row segments** (old floor, sweep 1 / 2 / 4 / 8): text→image busiest
+  source rose 0.890 → 0.923 → 0.947 → 0.956 (p50 11.4 → 20.3 ms; exact int8 ceiling 0.972), OR + NOT rose
+  0.875 → 0.916 → 0.942 → 0.953 (p50 15.0 → 23.1 ms; exact 0.986). Image→image gained almost nothing (busiest
+  0.951 → 0.953, OR + NOT 0.958 → 0.963). Boost 4 stacks with `probeDistanceRatio` 0.1 (busiest 0.961,
+  OR + NOT 0.958, tenant only 0.952 on the 300-query subset).
+* **`probeSegmentRows` recall check on 100M in 100 × 1M-row segments** (daytime, below-normal priority; recall
+  only, latency not comparable): tenant only (1,000 queries) 0.733 → 0.854 (2.47M → 5.34M rows scored), last 20 %
+  (100 queries) 0.824 → 0.914 (629k → 1.85M rows scored). Setting 0 reproduced `0.3.0-beta.1` on the sweep
+  subsets.
+* **1.0B rebuild** (old floor, boost 1, `probeDistanceRatio` 0): 1,011M rows, 931.6 GB (921 B/vector). Ingest
+  8.1 h (5.8 h waiting on download; insert-only 148k rows/s; 49 inserts > 1 s, max 7.3 s). Compaction 349.5 min
+  (4,144 → 100 segments, peak private 12.2 GB, GC pause 78.8 s). Short cold text pass matched round 3's
+  `probeDistanceRatio` 0 recall (tenant only 0.793, busiest 0.824, OR + NOT 0.787, last 20 % 0.876).
+
+Still to measure before 0.4.0:
+
+* 1B query passes (text and image) with mixed-filter load.
+* Check on real data that 10M-row segments are unchanged by `probeSegmentRows` (10M vs 0).
+* Latency and throughput of `probeSegmentRows` on 1M-row segments on an idle machine.
+* `probeSegmentRows` and `filteredProbeBoost` used together (covered by unit tests only).
 
 ## 0.3.0-beta.1: residual int8, faster merges and 1B vectors
 

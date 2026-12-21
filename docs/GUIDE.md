@@ -3,7 +3,8 @@
 How to build, embed, configure, operate and tune Madelene. For how it works inside, read
 [ARCHITECTURE.md](ARCHITECTURE.md). For what changed between versions, read [CHANGELOG.md](../CHANGELOG.md).
 
-Madelene is in beta (0.3). Measure it with your own vectors and queries before you rely on it.
+Madelene is in beta (0.3.0-beta.1 is the released version; `main` has unreleased planner changes towards
+0.4.0-beta). Measure it with your own vectors and queries before you rely on it.
 
 ## Contents
 
@@ -61,7 +62,16 @@ One index per tenant gives physical isolation and lets you size and drop each on
 Prefer fewer, larger segments: every query scores the centroids of every segment it searches (2·√rows lists per
 segment, 3 KB each at 768-d). With 1B rows, 100 segments of 10M rows hold 0.63M centroids (1.9 GB, ~30 ms
 of planning per all-time query); 1,000 segments of 1M rows hold 2M (6.1 GB, ~90 ms). Pick the `bucket` so a
-bucket holds millions of rows, and filter by time where you can.
+bucket holds millions of rows — ideally 10M or more — and filter by time where you can.
+
+On 101.5M DataComp vectors (text→image, old probe floor, `scanQueryBits` 6), 10 segments of ~10M rows beat 100
+segments of ~1M rows on both recall and speed: tenant-only recall@24 0.900 at 17.8 ms p50 vs 0.733 at 28.4 ms;
+last 20 % of time 0.943 vs 0.824; mixed-filter load 48.3 / 128.2 vs 26.8 / 76.5 QPS at 1 / 16 clients. The costs
+were longer compaction (38.9 vs 33.7 min), higher peak private memory (8.5 vs 5.3 GB), coarser time pruning and
+retention, and selective filters crossing `exactScanThreshold` into IVF (busiest source 0.954 flat at 56.5 ms vs
+0.890 IVF at boost 1, or 0.947 at boost 4 and 16.1 ms). Avoid leaving a segment just under `ivfMinRows` (1M): in
+the 100-segment build, one segment stayed flat and was scanned whole on every broad query. See
+[round 4](benchmarks/real-data.md#round-4-unreleased-towards-040-beta).
 
 ## 3. Build and reference
 
@@ -126,13 +136,13 @@ All are optional. The defaults target 768-d CLIP-like embeddings on NVMe.
 | `sealRows` | 250,000 | Rows held in the in-memory write buffer before they are sealed into a segment. Bounds the buffer's RAM (3 KB per row at 768-d). |
 | `maxPendingSeals` | 3 | Full buffers waiting to be built into segments in the background. A writer that would exceed it waits for the oldest seal. Pending buffers stay searchable (exactly). Each holds `sealRows` × 4 B × dims (0.75 GB at the defaults, 768-d). See [Insert stalls vs buffer memory](#insert-stalls-vs-buffer-memory). |
 | `sealThreads` | 3 | Pending buffers built at the same time. One build runs at ~100k rows/s at 768-d. Values above `maxPendingSeals` have no effect. |
-| `ivfMinRows` | 1,000,000 | Segments at least this large get an IVF layer; smaller ones are scanned flat. |
+| `ivfMinRows` | 1,000,000 | Segments at least this large get an IVF layer; smaller ones are scanned flat. A segment just under this threshold stays flat and is scanned whole on every broad query. |
 | `ivfListsPerSqrtRow` | 2 | IVF lists per segment = this × √rows (2,000 lists for 1M rows). |
 | `probeFraction` | 0.1 | Floor on the IVF lists probed per query: this × IVF lists searched ÷ √(effective segments). See [Recall vs latency](#recall-vs-latency-and-throughput). |
-| `probeSegmentRows` | 10,000,000 | Segment size the probe floor assumes. Smaller IVF segments count as if merged to this size (effective segments = rows ÷ this, between 1 and the segment count), so a query scans about the same share of rows whether the index has 10 segments of 10M or 100 of 1M. 0 restores the 0.3.0 floor (÷ √segments). |
-| `probeDistanceRatio` | 0 (off) | Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's nearest centroid, up to `maxProbeFraction`. Queries close to one centroid (same modality) probe few extra lists; queries about equally far from many (text against image vectors) probe more. Set 0.1 for more cross-modal recall (0.733 → 0.886 at 100M, 0.80 → 0.88–0.90 at 1B). It costs latency, a lot at 1B (p50 0.43 s → about 1.2 s unfiltered); see [Recall vs latency](#recall-vs-latency-and-throughput). |
+| `probeSegmentRows` | 10,000,000 | Segment size the probe floor assumes. Smaller IVF segments count as if merged to this size (effective segments = rows ÷ this, between 1 and the segment count), so a query scans about the same share of rows whether the index has 10 segments of 10M or 100 of 1M. **Default changed after 0.3.0-beta.1:** indexes without this key in `index.json` pick up 10,000,000 on open (no rebuild). Set 0 to restore the 0.3.0 floor (÷ √segments). Latency/throughput and the 10M unchanged check have not been run on real data yet. |
+| `probeDistanceRatio` | 0 (off) | Adaptive probing: also probe every list whose centroid is within (1 + this) × the distance of the query's nearest centroid, up to `maxProbeFraction`. Queries close to one centroid (same modality) probe few extra lists; queries about equally far from many (text against image vectors) probe more. Set 0.1 for more cross-modal recall (0.733 → 0.886 at 100M in 100 × 1M segments with the 0.3.0 floor; 0.80 → 0.88–0.90 at 1B). It costs latency, a lot at 1B (p50 0.43 s → about 1.2 s unfiltered); see [Recall vs latency](#recall-vs-latency-and-throughput). |
 | `maxProbeFraction` | 0.5 | Cap on adaptive probing, in `probeFraction` units. |
-| `filteredProbeBoost` | 1 | Filtered IVF probing: a filter matching a fraction s of the rows multiplies the list floor by min(1 / s, this). A filtered probe scores only matching rows, so the rows scored stay at most an unfiltered query's, while it reaches lists further from the query, where matches of an attribute that clusters elsewhere in the embedding space sit. 1 turns it off. Set 2 to 4 when queries come from a different modality than the stored vectors, such as text queries over image embeddings: on 100M rows, 4 raised filtered recall@24 by about 0.06 for about 5 ms more median latency. Same-modality queries gain nothing and score more rows. |
+| `filteredProbeBoost` | 1 | Filtered IVF probing: a filter matching a fraction s of the rows multiplies the list floor by min(1 / s, this). A filtered probe scores only matching rows, so the rows scored stay at most an unfiltered query's, while it reaches lists further from the query, where matches of an attribute that clusters elsewhere in the embedding space sit. 1 turns it off. Set 2 to 4 when queries come from a different modality than the stored vectors, such as text queries over image embeddings: on 100M rows in 10 segments, 4 raised busiest source recall@24 from 0.890 to 0.947 and OR + NOT from 0.875 to 0.942 for about 2–5 ms more p50. Same-modality queries gain nothing and score more rows. Interaction with `probeSegmentRows` is unit-tested only. |
 | `probeCandidateFactor` | 8 | Lists are probed, best first across all searched segments, until they hold this × the rescore pool matching rows. |
 | `exactScanThreshold` | 100,000 | A segment with at most this many rows matching the filter is scanned whole instead of probed. |
 | `flatScanFraction` | 0 (off) | A segment where the filter matches at most this fraction of the rows is also scanned whole. Use it only when the index fits in RAM. It raises recall for selective filters on segments over 2M rows, but at 1B rows on 64 GB, 0.05 made a 2.95 % filter take 29.9 s per query instead of 0.6 s (recall 0.974 vs 0.933). |
@@ -336,18 +346,37 @@ cache; throughput is from 30-second runs of the same queries.
 
 ### Recall vs latency and throughput
 
-`probeDistanceRatio` and `probeFraction` decide how many IVF lists a query scans. More lists means more recall,
-more rows scored and more time per query.
+`probeDistanceRatio`, `probeFraction` and `probeSegmentRows` decide how many IVF lists a query scans. More lists
+means more recall, more rows scored and more time per query.
 
-| Setting | Text→image recall | Rows scored | p50 | QPS at 4 / 16 clients | Image→image recall |
+The table below was measured on 100 × 1M-row segments with the **0.3.0 probe floor** (`probeSegmentRows` 0,
+float scan table). On `main`, the first row is **no longer the default**: `probeSegmentRows` now defaults to
+10,000,000, so indexes with segments smaller than 10M rows probe more lists. The numbers are kept as the 0.3.0
+baseline:
+
+| Setting (0.3.0 floor, `probeSegmentRows` 0) | Text→image recall | Rows scored | p50 | QPS at 4 / 16 clients | Image→image recall |
 |---|---|---|---|---|---|
-| **`probeDistanceRatio` 0 (default), `probeFraction` 0.1** | **0.733** | 2.5M | 26 ms | 65 / 66 | **0.895** |
+| `probeDistanceRatio` 0, `probeFraction` 0.1 (0.3.0 default) | 0.733 | 2.5M | 26 ms | 65 / 66 | 0.895 |
 | `probeDistanceRatio` 0, `probeFraction` 0.2 | 0.826 ¹ | 3.8M | 32 ms | | |
 | `probeDistanceRatio` 0, `probeFraction` 0.3 | 0.862 ¹ | 5.1M | 34 ms | | |
 | `probeDistanceRatio` 0.1 | 0.886 | 7.5M | 37 ms | 56 / 59 | 0.896 |
 | `probeDistanceRatio` 0.2 | 0.898 ¹ | 7.6M | 39 ms | | |
 
 ¹ On a 300-query subset, where `probeDistanceRatio` 0.1 scores 0.896.
+
+What is measured for `probeSegmentRows` 10,000,000 on 100 × 1M-row segments (daytime run at below-normal
+priority, **recall only** — latency and throughput are **not measured**):
+
+* Tenant only (1,000 queries): recall@24 **0.733 → 0.854**, rows scored 2.47M → 5.34M.
+* Last 20 % of time (100 queries): recall@24 **0.824 → 0.914**, rows scored 629k → 1.85M.
+* Flat-scanned filters are unchanged (0.948–0.977). On the 300-query tenant-only subset, setting 0 reproduced
+  0.740 while 10,000,000 scored 0.865 (matching `probeFraction` 0.316 under the old floor).
+* On 10M-row segments, `probeSegmentRows` 10,000,000 produces the same floor as 0 by construction, but that
+  check has not been run on real data yet.
+
+On 10 × 10M-row segments (101.5M vectors, old floor, `scanQueryBits` 6, `probeDistanceRatio` 0), tenant only
+scores **0.900** at 17.8 ms p50 (4.43M rows) and last 20 % scores **0.943** at 19.9 ms (1.87M rows). That is
+still better recall than 100 × 1M-row segments reach with the new floor (0.854 and 0.914).
 
 At 1B rows (1.01B vectors, 932 GB on a 64 GB machine, so most reads come from disk) the same trade costs far
 more time. Text queries, `probeDistanceRatio` 0 (default) vs 0.2, both from the same sweep on a warm cache
@@ -374,13 +403,38 @@ the latency difference is run-to-run noise.
 * Cross-modal queries (text→image) are about equally far from many centroids, which were trained on the
   stored vectors. That is where the extra lists go and where the extra recall comes from.
 * The default favours latency and throughput. For more cross-modal recall, set `probeDistanceRatio` to 0.1
-  (0.2 adds little more) or raise `probeFraction`, which raises the floor for every query.
+  (0.2 adds little more) or raise `probeFraction`, which raises the floor for every query. For filtered
+  cross-modal queries on large segments, set `filteredProbeBoost` to 2–4 instead.
 * Selective filters don't care while no segment has more than `exactScanThreshold` matching rows: those
   segments are scanned whole and score 0.95–0.98 at every setting. On bigger segments (10M rows at 1B), a
   filter that matches more rows than that goes through IVF and gains from `probeDistanceRatio` the same way
   unfiltered queries do (table above).
 * `numCandidates` per query is the other lever: higher is more recall for more time, as in MongoDB. Below
   `minRescorePool` (1,000) it has no effect.
+
+### Filtered probing (`filteredProbeBoost`)
+
+On segments larger than a few million rows, selective filters can exceed `exactScanThreshold` (100,000) and go
+through IVF instead of being scanned flat. `filteredProbeBoost` multiplies the list floor by `min(1 / s, boost)`
+where `s` is the filter's matching fraction.
+
+Measured on 10 × 10M-row segments (101.5M DataComp vectors, old floor, `probeDistanceRatio` 0, `scanQueryBits` 6;
+sweep p50 / rows scored; busiest source is 2.95 % of rows, OR + NOT is 1.26 %):
+
+| `filteredProbeBoost` | Text→image busiest | Text→image OR + NOT | Image→image busiest | Image→image OR + NOT |
+|---|---|---|---|---|
+| **1 (default, off)** | 0.890 / 11.4 ms / 82k | 0.875 / 15.0 ms / 56k | 0.951 / 10.9 ms / 117k | 0.958 / 13.5 ms / 52k |
+| 2 | 0.923 / 15.4 ms / 169k | 0.916 / 14.5 ms / 102k | 0.953 / 11.1 ms / 231k | 0.960 / 17.8 ms / 102k |
+| 4 | 0.947 / 15.9–16.8 ms / 353k | 0.942 / 15.8–18.7 ms / 193k | 0.953 / 14.3 ms / 462k | 0.963 / 17.4 ms / 204k |
+| 8 | 0.956 / 20.3 ms / 746k | 0.953 / 23.1 ms / 376k | 0.953 / 21.6 ms / 925k | 0.963 / 21.1 ms / 403k |
+| `exact: true` (50 q) | 0.972 | 0.986 | 0.955 | 0.957 |
+
+* Tenant only, last 20 % of time and the flat-scanned filters are unchanged across all boost values.
+* Mixed-filter load, boost 1 vs 4 (1 / 4 / 16 clients): text 48.3 / 117.1 / 128.2 vs 45.0 / 106.4 / 131.2 QPS;
+  image 56.4 / 136.3 / 165.9 vs 53.0 / 129.0 / 155.1 QPS.
+* Boost 4 stacks with `probeDistanceRatio` 0.1 (text→image): busiest 0.961 (37.9 ms, 1.60M rows), OR + NOT
+  0.958 (31.8 ms, 735k rows), tenant only (300 queries) 0.952 vs 0.909 (37.8 ms, 16.69M rows), last 20 % 0.968.
+* `filteredProbeBoost` and `probeSegmentRows` together are covered by unit tests only, not measured.
 
 ### Insert stalls vs buffer memory
 
@@ -437,9 +491,11 @@ difference is memory Server GC keeps committed. To bound it, use smaller `bucket
 | Too many small segments | Lower `sealRows` only if the write buffer's RAM matters; otherwise compact more often. |
 
 Options are read from `index.json` when an index opens. To change them on an existing index, drop and rebuild
-it, or (for the query-time options: `probe*`, `maxProbeFraction`, `exactScanThreshold`, `flatScanFraction`,
-`scanQueryBits`, `*RescorePool*`) edit `index.json` while the index is closed. An index keeps the values it was created with, so
-an index created before a default changed keeps the old value.
+it, or (for the query-time options: `probe*`, `maxProbeFraction`, `filteredProbeBoost`, `exactScanThreshold`,
+`flatScanFraction`, `scanQueryBits`, `*RescorePool*`) edit `index.json` while the index is closed. Existing keys
+keep the values they were created with; a key added in a newer version (such as `probeSegmentRows` on an index
+created with `0.3.0-beta.1`) picks up the new default when omitted. Set `"probeSegmentRows": 0` to keep the
+0.3.0 floor.
 
 ## 10. Benchmark it
 

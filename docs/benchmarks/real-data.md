@@ -1,14 +1,18 @@
 # Real data: 12.8M to 1.0B vectors, and MongoDB sync latency
 
 Madelene on public embedding datasets instead of the synthetic CLIP-like data, plus a study of how long a
-MongoDB write takes to become searchable. Three rounds: a baseline on 0.2.0-alpha.1 (27–29 Nov 2026), the fixes for
-what it found, released as 0.2.0-alpha.2 and checked at 20M and 100M (29–30 Nov), and the work released as
-0.3.0-beta.1, measured at 20M, 100M and 1.0B (2–7 Dec). Everything ran on one desktop: Intel Core Ultra 9 285 (24 cores, AVX2), 64 GB of RAM, one 2 TB NVMe drive, Windows 11, .NET 10.
+MongoDB write takes to become searchable. Four rounds: a baseline on 0.2.0-alpha.1 (27–29 Nov 2026), the fixes for
+what it found, released as 0.2.0-alpha.2 and checked at 20M and 100M (29–30 Nov), the work released as
+0.3.0-beta.1, measured at 20M, 100M and 1.0B (2–7 Dec), and round 4 (7–8 Dec), unreleased work towards
+0.4.0-beta: 100M in 10 × 10M vs 100 × 1M segments, `filteredProbeBoost`, the `probeSegmentRows` recall check,
+and a 1.0B rebuild. Everything ran on one desktop: Intel Core Ultra 9 285 (24 cores, AVX2), 64 GB of RAM, one
+2 TB NVMe drive, Windows 11, .NET 10.
 
 Raw reports are in [`bench-results/real-data/`](../../bench-results/real-data/). The harness is
 `tools/Madelene.Bench` (`real` mode, `RealDataBench.cs`), the shard fetcher and report scripts are in
-`tools/datasets/`, and the sync study is `tools/Madelene.SyncLatency/`. The reports in `0.3.0-beta.1/` come from
-development builds of that version; where a build's options differ from the released defaults, the text says so.
+`tools/datasets/`, and the sync study is `tools/Madelene.SyncLatency/`. The reports in `0.3.0-beta.1/` and
+`0.4.0-dev/` come from development builds; where a build's options differ from the released defaults, the text
+says so.
 
 ## Data and queries
 
@@ -174,12 +178,165 @@ Build and maintenance:
 On the 1.0B index `Upsert` runs at 1.4k rows/s and `UpsertMany` at 31k rows/s. Deleting 2.5M rows took 2.6 min
 (16.5k rows/s), and rewriting their segment 3.2 min.
 
+## Round 4 (unreleased, towards 0.4.0-beta)
+
+Measurements from 7–8 Dec 2026. Raw reports are in
+[`bench-results/real-data/0.4.0-dev/`](../../bench-results/real-data/0.4.0-dev/). All runs below used the
+**old probe floor** (`probeSegmentRows` did not exist yet), `scanQueryBits` 6, `probeDistanceRatio` 0 and
+`flatScanFraction` 0, unless a run below says otherwise.
+
+### Segment size: 10 × 10M vs 100 × 1M (100M)
+
+The same 101,534,516 DataComp rows built with `--days 10` (10 IVF segments of ~10M rows) and `--days 100`
+(99 IVF segments + 1 flat segment of ~1M rows). Reports:
+[`datacomp-100M-10seg-build-20261207.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-10seg-build-20261207.json),
+[`datacomp-100M-10seg-text-20261207.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-10seg-text-20261207.json),
+[`datacomp-100M-10seg-image-20261207.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-10seg-image-20261207.json),
+[`datacomp-100M-100seg-build-20261207.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-100seg-build-20261207.json)
+and
+[`datacomp-100M-100seg-text-20261207.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-100seg-text-20261207.json).
+
+Text→image, repeat pass, limit 24 / `numCandidates` 360, `filteredProbeBoost` 1 (1,000 queries for tenant only,
+100 for the others):
+
+| Filter | 100 × 1M recall@24 | p50 | p99 | Rows scored | 10 × 10M recall@24 | p50 | p99 | Rows scored |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| tenant only | 0.733 | 28.4 ms | 78.6 ms | 2.47M | 0.900 | 17.8 ms | 40.4 ms | 4.43M |
+| + busiest source (2.95 %) | 0.954 | 56.5 ms | 135.2 ms | 2.99M (flat) | 0.890 | 12.7 ms | 38.7 ms | 82k (IVF) |
+| + mid source (0.50 %) | 0.948 | 28.8 ms | 80.8 ms | 512k (flat) | 0.948 | 14.4 ms | 43.4 ms | 512k (flat) |
+| + 2 tags (AND) | 0.948 | 5.6 ms | 47.8 ms | 10k (flat) | 0.948 | 9.0 ms | 45.4 ms | 10k (flat) |
+| + tag OR + NOT (1.26 %) | 0.958 | 30.5 ms | 70.3 ms | 1.28M (flat) | 0.875 | 16.2 ms | 54.6 ms | 56k (IVF) |
+| + last 20 % of time | 0.824 | 15.0 ms | 48.6 ms | 629k | 0.943 | 19.9 ms | 42.9 ms | 1.87M |
+| + mid source + 5 % of time | 0.977 | 6.5 ms | 9.7 ms | 25k (flat) | 0.979 | 21.7 ms | 47.1 ms | 25k (flat) |
+
+Build, compaction and mixed-filter load:
+
+| | 100 × 1M | 10 × 10M |
+|---|---:|---:|
+| Segments after compaction | 100 (99 IVF + 1 flat) | 10 (10 IVF) |
+| Disk / per vector | 93.9 GB / 925 B | 93.5 GB / 920 B |
+| Ingest (insert-only) | 19.4 min (98.6k rows/s) | 20.9 min (106.4k rows/s) |
+| Inserts > 1 s / max | 9 / 6.5 s | 1 / 1.1 s |
+| Compaction (write amp) | 33.7 min (506 → 100, 1.000) | 38.9 min (416 → 10, 1.000) |
+| Peak private memory | 5.3 GB | 8.5 GB |
+| GC pause total (> 100 ms, max) | 21.4 s (21, 205 ms) | 7.9 s (33, 452 ms) |
+| After compaction: private / GC heap | 1.41 GB / 0.73 GB | 2.01 GB / 1.33 GB |
+| Load QPS, text→image (1 / 4 / 16 clients) | 26.8 / — / 76.5 | 48.3 / 117.1 / 128.2 |
+
+In the 100-segment build, one day came out just below `ivfMinRows` (1,000,000), so it stayed flat and every
+tenant-only query scored all of its rows (about 40 % of the 2.47M total under the old floor). At 100 segments,
+busiest source and OR + NOT stayed below `exactScanThreshold` (100,000) per segment and were scanned flat; at
+10 segments, they went through IVF.
+
+Image→image on 10 × 10M segments (repeat pass, boost 1, 300 queries tenant only, 100 others): tenant only
+0.888 (15.9 ms, 4.30M rows), busiest source 0.951 (14.0 ms, 117k), mid source 0.971 (15.6 ms), 2 tags 0.963
+(8.7 ms), OR + NOT 0.958 (15.7 ms, 52k), last 20 % 0.936 (17.6 ms, 1.83M), mid + 5 % 0.993 (24.7 ms). Load
+56.4 / 136.3 / 165.9 QPS at 1 / 4 / 16 clients.
+
+### `filteredProbeBoost` sweep (100M, 10 × 10M segments)
+
+Reports:
+[`datacomp-100M-10seg-text-20261207.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-10seg-text-20261207.json),
+[`datacomp-100M-10seg-text-boost4-20261207.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-10seg-text-boost4-20261207.json),
+[`datacomp-100M-10seg-text-boost4-ratio0.1-20261207.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-10seg-text-boost4-ratio0.1-20261207.json),
+[`datacomp-100M-10seg-image-20261207.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-10seg-image-20261207.json)
+and
+[`datacomp-100M-10seg-image-boost4-20261207.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-10seg-image-boost4-20261207.json).
+
+Sweep recall@24 / p50 / rows scored (100 queries per filter; exact is 50 queries):
+
+| `filteredProbeBoost` | Text→image busiest | Text→image OR + NOT | Image→image busiest | Image→image OR + NOT |
+|---|---|---|---|---|
+| 1 (default, off) | 0.890 / 11.4 ms / 82k | 0.875 / 15.0 ms / 56k | 0.951 / 10.9 ms / 117k | 0.958 / 13.5 ms / 52k |
+| 2 | 0.923 / 15.4 ms / 169k | 0.916 / 14.5 ms / 102k | 0.953 / 11.1 ms / 231k | 0.960 / 17.8 ms / 102k |
+| 4 (two passes) | 0.947 / 15.9–16.8 ms / 353k | 0.942 / 15.8–18.7 ms / 193k | 0.953 / 14.3–14.5 ms / 462k | 0.963 / 16.4–17.4 ms / 204k |
+| 8 | 0.956 / 20.3 ms / 746k | 0.953 / 23.1 ms / 376k | 0.953 / 21.6 ms / 925k | 0.963 / 21.1 ms / 403k |
+| `exact: true` (50 q) | 0.972 | 0.986 | 0.955 | 0.957 |
+
+* Tenant only (300 q: text 0.909, image 0.888), last 20 % (100 q: text 0.943, image 0.936) and the three
+  flat-scanned filters did not change across boosts.
+* Recall matched identically in the reversed-order boost-4 runs (text busiest 0.890 → 0.947, OR + NOT
+  0.875 → 0.942; image busiest 0.951 → 0.953, OR + NOT 0.958 → 0.963).
+* Load at boost 4 (1 / 4 / 16 clients): text 45.0 / 106.4 / 131.2 QPS, image 53.0 / 129.0 / 155.1 QPS.
+* Stacking `filteredProbeBoost` 4 with `probeDistanceRatio` 0.1 (text→image): tenant only (300 q) 0.952
+  (37.8 ms, 16.69M rows), busiest 0.961 (37.9 ms, 1.60M rows), OR + NOT 0.958 (31.8 ms, 735k rows), last 20 %
+  0.968 (25.4 ms, 6.30M rows).
+
+### `probeSegmentRows` recall check (100M, 100 × 1M segments)
+
+Both runs below ran during the day at below-normal priority on a busy machine, so they are **recall and row-count
+checks only** (latency and throughput are not reported). Reports:
+[`datacomp-100M-100seg-probefraction-sweep-20261208.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-100seg-probefraction-sweep-20261208.json)
+and
+[`datacomp-100M-100seg-probesegmentrows-20261208.json`](../../bench-results/real-data/0.4.0-dev/datacomp-100M-100seg-probesegmentrows-20261208.json).
+
+Because the old floor was `probeFraction × mean lists × √segments` and lists per segment scale as `√rows`, the
+rows covered fell as `1/√segments` — about 3× fewer at 100 × 1M than at 10 × 10M. Sweeping `probeFraction` on
+the old floor (300 queries tenant only, 100 last 20 %):
+
+| `probeFraction` (old floor) | Tenant only recall@24 | Rows scored | Last 20 % recall@24 | Rows scored |
+|---|---:|---:|---:|---:|
+| 0.1 (0.3.0 default) | 0.740 | 2.43M | 0.824 | 629k |
+| 0.2 | 0.825 | 3.76M | 0.886 | 1.22M |
+| 0.316 (same share as 10 × 10M) | 0.865 | 5.34M | 0.915 | 1.86M |
+
+On the same 300-query subset, 10 × 10M at `probeFraction` 0.1 scored 0.909 (4.42M rows) and 0.943 last 20 %
+(1.87M rows), so the floor explains most of the gap; coarser per-segment 2,000-list partitions account for the
+rest.
+
+Prototype check of `probeSegmentRows` (default 10,000,000 vs 0):
+
+| Run | Tenant only (1,000 q) | Rows (1,000 q) | Tenant only (300 q) | Last 20 % (100 q) | Rows (last 20 %) |
+|---|---:|---:|---:|---:|---:|
+| Old floor (`probeSegmentRows` 0) | 0.733 (7 Dec) | 2.47M | 0.740 (2.43M rows) | 0.824 | 629k |
+| `probeSegmentRows` 10,000,000 | **0.854** | 5.34M | 0.865 (5.31M rows) | **0.914** | 1.85M |
+
+Flat-scanned filters were unchanged (0.948–0.977). Not yet measured on real data: latency and throughput of
+`probeSegmentRows` on 1M-row segments on an idle machine, confirmation that 10M-row segments are unchanged by
+it, and `probeSegmentRows` combined with `filteredProbeBoost` (unit-tested only).
+
+### 1.0B rebuild
+
+Report: [`datacomp-1B-build-20261208.json`](../../bench-results/real-data/0.4.0-dev/datacomp-1B-build-20261208.json).
+Built with the old probe floor, `probeDistanceRatio` 0, `filteredProbeBoost` 1, 100 daily buckets of ~10M rows:
+
+* Index: 1,011,011,656 rows, 100 IVF segments, 931.6 GB (921.5 B/vector), open 18.4 s.
+* Ingest: 485.7 min (8.1 h), of which 348.4 min (5.8 h) waited on the shard download. Insert-only rate 148k
+  rows/s; 6,145 inserts > 100 ms, 49 inserts > 1 s (55 stall lines), max 7.3 s; 4,144 segments after ingest.
+  Text ground truth 8,932 s, image ground truth 1,609 s.
+* Compaction: 349.5 min (5.8 h), 4,144 → 100 segments, write amp 1.000, peak private memory 12.2 GB, GC pause
+  total 78.8 s (322 pauses > 100 ms, max 471 ms), min free disk 336.2 GB. After compaction: private 5.65 GB,
+  GC heap 2.82 GB.
+
+Short text pass right after compaction (**cold cache**, repeat pass, 1,000 queries tenant only, 100 others;
+latency is not comparable to round 3's warm sweep):
+
+| Filter | Recall@24 | p50 (cold) | p99 (cold) | Rows scored |
+|---|---:|---:|---:|---:|
+| tenant only | 0.793 | 411 ms | 7.2 s | 15.03M |
+| + busiest source | 0.824 | 315 ms | 667 ms | 257k |
+| + mid source | 0.965 | 197 ms | 1.7 s | 5.09M |
+| + 2 tags (AND) | 0.958 | 54 ms | 86 ms | 102k |
+| + tag OR + NOT | 0.787 | 284 ms | 449 ms | 205k |
+| + last 20 % of time | 0.876 | 195 ms | 6.0 s | 6.21M |
+| + mid source + 5 % of time | 0.961 | 54 ms | 135 ms | 256k |
+
+Recall matches round 3's `probeDistanceRatio` 0 sweep (tenant only 0.802 on 300 queries, busiest 0.824, mid
+0.966, 2 tags 0.958, OR + NOT 0.786, last 20 % 0.877). The full warm text and image query passes with load were
+not run.
+
 ## Open questions
 
-* Long inserts. At 1.0B, 34 inserts took 1 s or more and the slowest 13.8 s, while the shard download and the
-  ground-truth computation shared the machine. Most of them (25) had 750k rows buffered: three full buffers waiting to be
-  sealed. At 100M
-  the slowest was 1.1–2.2 s. There is no upper bound.
+* Full 1.0B query passes (text and image, with mixed-filter load at `probeDistanceRatio` 0 and boost 1 vs 4) on
+  the rebuilt index have not been run.
+* `probeSegmentRows` on real data: latency and throughput on 1M-row segments (idle machine), confirmation that
+  10M-row segments are unchanged (10M vs 0), and running it together with `filteredProbeBoost`.
+* `ivfMinRows` cliff: a segment just under 1,000,000 rows stays flat and is scanned whole on every broad query
+  (observed in the round-4 100M 100-segment build).
+* Long inserts. At 1.0B, 34 inserts took 1 s or more (max 13.8 s) in round 3 and 49 (max 7.3 s) in the round-4
+  rebuild, while the shard download and ground-truth computation shared the machine. In
+  round 3 most of them (25) had 750k rows buffered: three full buffers waiting to be sealed. At 100M the slowest was 1.1–2.2 s (6.5 s in the round-4
+  100-segment build). There is no upper bound.
 * Throughput at 1.0B with `probeDistanceRatio` 0 has not been measured.
 * Tail latency at 1.0B. Unfiltered queries have a p99 of 5 s or more, because the IVF lists they need are often not
   in the page cache.

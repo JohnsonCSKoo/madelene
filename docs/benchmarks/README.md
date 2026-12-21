@@ -31,7 +31,7 @@ a little between reports (432–515 QPS at 10M and 16 clients).
 
 | Files | What |
 |---|---|
-| `real-data/` | the real-data runs and sync scenarios ([real-data.md](real-data.md), README) |
+| `real-data/` | the real-data runs (including unreleased round-4 runs in `0.4.0-dev/`) and sync scenarios ([real-data.md](real-data.md), README) |
 | `bench-stream-100000000x768-20261126-*` | 100M, 0.1 against 0.2 ([ARCHITECTURE.md](../ARCHITECTURE.md#100m-vectors-01-against-02), README) |
 | `bench-stream-100000000x768-20261111-*` | 100M, the first 0.1 run (cited by the Milvus and Qdrant reports) |
 | `bench-1000000x768-*` | 1M, one IVF segment (README) |
